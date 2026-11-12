@@ -122,6 +122,17 @@ def test_acdc_v2_fixed_body_and_verified_full_body_roundtrip(tmp_path, state, il
     assert snapshot(state) == before
 
 
+@pytest.mark.parametrize('ilk', ['acm', 'act'])
+def test_acdc_v2_body_inserts_attribute_said_when_data_omits_it(tmp_path, state, ilk):
+    """`--data` without `d` still emits the spec-required attribute section SAID."""
+    create(tmp_path, state, 'omitted.cesr', '--ilk', ilk, '--data', '{"role":"member"}')
+    create(tmp_path, state, 'empty.cesr', '--ilk', ilk, '--data', '{"d":"","role":"member"}')
+    body = SerderACDC(raw=(tmp_path / 'omitted.cesr').read_bytes())
+    assert body.verify() and body.ilk == ilk
+    assert body.attrib['d'] and next(iter(body.attrib)) == 'd'
+    assert (tmp_path / 'omitted.cesr').read_bytes() == (tmp_path / 'empty.cesr').read_bytes()
+
+
 def test_acdc_v2_body_refuses_invalid_scope_schema_and_options_before_mutation(tmp_path, state):
     hby = opened(state)
     rgy = Regery(hby=hby, name=state['name'], base=state['base'])

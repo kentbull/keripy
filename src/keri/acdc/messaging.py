@@ -108,6 +108,38 @@ def update(regid, prior, acdc, state, *, sn=1, stamp=None,
     return SerderACDC(sad=sad, makify=True)
 
 
+def _attributeBlock(attribute, iseaid=None):
+    """Prepare an expanded attribute section for SAID computation.
+
+    The ACDC spec requires the attribute section's ``d``. When a non-empty map
+    omits it, insert an empty ``d`` as the first field so ``makify`` computes the
+    section SAID, and set the issuee ``i`` when ``iseaid`` is given. The empty
+    field map ``{}`` stays the empty section, with nothing to commit to. The caller's
+    dict is updated in place, so a caller that also builds a section message
+    from the same dict (``sectionate``) sees the same block. A compact (SAID
+    string) or absent section is returned unchanged.
+
+    Parameters:
+        attribute (str|dict|None): attribute section SAID or block.
+        iseaid (str|None): qb64 issuee AID to set as ``i`` in a block.
+
+    Returns:
+        str|dict|None: the section to place in the ACDC as ``a``.
+    """
+    if not isinstance(attribute, Mapping):
+        return attribute
+    if not isinstance(attribute, dict):
+        attribute = dict(attribute)
+    if iseaid is not None:
+        attribute['i'] = iseaid
+    if attribute and 'd' not in attribute:
+        fields = list(attribute.items())
+        attribute.clear()
+        attribute['d'] = ''
+        attribute.update(fields)
+    return attribute
+
+
 def acdcmap(israid, ilk=Ilks.acm, uuid=None, regid=None, schema=None,
             attribute=None, iseaid=None, aggregate=None, edge=None, rule=None,
             pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0, kind=Kinds.json, compactify=False):
@@ -174,8 +206,7 @@ def acdcmap(israid, ilk=Ilks.acm, uuid=None, regid=None, schema=None,
         ssaid, ssad = acmSchemaDefault(kind=kind)
         schema = ssad
 
-    if iseaid is not None and isinstance(attribute, Mapping):
-        attribute['i'] = iseaid
+    attribute = _attributeBlock(attribute, iseaid)
 
     if ((attribute is not None and aggregate is not None) or
             (attribute is None and aggregate is None)):
@@ -194,9 +225,6 @@ def acdcmap(israid, ilk=Ilks.acm, uuid=None, regid=None, schema=None,
     sad['s'] = schema
     if attribute is not None:
         sad['a'] = attribute
-        if isinstance(attribute, Mapping):
-            if iseaid is not None:
-                sad['a']['i'] = iseaid
     if aggregate is not None:
         sad['A'] = aggregate
     if edge is not None:
@@ -270,9 +298,7 @@ def acdcatt(israid, uuid=None, regid=None, schema=None, attribute=None,
         ssaid, ssad = actSchemaDefault(kind=kind)
         schema = ssad
 
-    attribute = attribute if attribute is not None else {}
-    if iseaid is not None and isinstance(attribute, Mapping):
-        attribute['i'] = iseaid
+    attribute = _attributeBlock(attribute if attribute is not None else {}, iseaid)
     edge = edge if edge is not None else {}
     rule = rule if rule is not None else {}
 

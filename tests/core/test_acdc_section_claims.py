@@ -185,10 +185,21 @@ def test_omitted_d_and_schema_property_maps_are_preserved(kind):
     schema = {"$id": "", "type": "object", "properties": {
         "d": {"type": "string"}, "record": {"default": {"d": "opaque"}}}}
     leaf = Compactor(mad=dict(d="", note="visible"), makify=True, kind=kind)
-    expected = acdcmap(israid=Issuer, schema=schema, kind=kind,
-                       attribute=dict(name="Alice", inline=leaf.mad))
-    original = acdcmap(israid=Issuer, schema=schema, kind=kind,
-                       attribute=dict(name="Alice", inline=dict(d="", note="visible")))
+
+    # The v2 builders insert the spec-required attribute SAID; the serializer
+    # itself preserves a supplied block that omits it.
+    built = acdcmap(israid=Issuer, schema=schema, kind=kind,
+                    attribute=dict(name="Alice", inline=dict(d="", note="visible")))
+    assert built.sad["a"]["d"]
+
+    def serialize(attribute):
+        sad = deepcopy(built.sad)
+        sad["d"] = ""
+        sad["a"] = attribute
+        return SerderACDC(sad=sad, makify=True)
+
+    expected = serialize(dict(name="Alice", inline=leaf.mad))
+    original = serialize(dict(name="Alice", inline=dict(d="", note="visible")))
     assert "d" not in original.sad["a"]
     assert original.sad["a"]["inline"] == leaf.mad
     assert original.raw == expected.raw

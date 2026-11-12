@@ -635,10 +635,11 @@ def test_acdcatt_message_json():
     assert serder.raw == raw
     assert serder.sad == sad
 
-    # Test with uuid and issuee and otherwise defaults
-    said = 'ELzCsCE9KjxUy6ONO2ox2VInb4LOVN8Vb-yHkpl1yhhS'
-    vs = 'ACDCCAACAAJSONAAZO.'
-    size = 1614
+    # Test with uuid and issuee and otherwise defaults. The issuee makes the
+    # attribute block non-empty, so it carries its required section SAID.
+    said = 'EMz2kZdN343NeB5oaJzD187lNUHb9z9WGYqySQ-23AvE'
+    vs = 'ACDCCAACAAJSONAAaB.'
+    size = 1665
 
     serder = acdcatt(israid=issuer, uuid=uuid, regid=regid, iseaid=issuee)
     assert serder.kind == kind
@@ -991,9 +992,10 @@ def test_acdcatt_message_cesr():
     assert serder.sad == sad
 
     # Test defaults with uuid and issuee and regid and kind=cesr
-    said = 'ENoaKKKNq1usJfXDeO_iv1PSJCHFCphmtA2iqL9N69od' # 'EN9v6J0BQd5bwer6r5kkYZ93r5zpQduVgPPoVr1E6rDd'
-    vs = 'ACDCCAACAACESRAAbc.' # 'ACDCCAACAACESRAAbg.'
-    size = 1756 # 1760
+    # The issuee makes the attribute block non-empty, so it carries its SAID.
+    said = 'EDgHwnhGWW805G9d-WMve2LdqBPsRQAXwJ2mZHOws3kJ'
+    vs = 'ACDCCAACAACESRAAcM.'
+    size = 1804
 
     serder = acdcatt(israid=issuer, uuid=uuid, regid=regid, iseaid=issuee, kind=kind)
     assert serder.kind == kind
@@ -4537,3 +4539,24 @@ if __name__ == '__main__':
     test_aggregate_section()
     test_acdcagg_message()
     test_acdcmap_message()
+
+
+@pytest.mark.parametrize("build", [acdcmap, acdcatt])
+def test_attribute_section_said_is_inserted_when_omitted(build):
+    """A v2 attribute block without ``d`` gets the spec-required section SAID."""
+    israid = "EA2X8Lfrl9lZbCGz8cfKIvM_cqLyTYVLSFLhnttezlzQ"
+    iseaid = "ECWJZFBtllh99fESUOQnYMV5N6P0RNXKldYrNJ0g5Ptw"
+
+    omitted = build(israid=israid, iseaid=iseaid, attribute=dict(role="member"))
+    empty = build(israid=israid, iseaid=iseaid, attribute=dict(d="", role="member"))
+
+    # Omitting `d` builds the same ACDC as asking for it with an empty value.
+    assert omitted.raw == empty.raw
+    assert list(omitted.sad["a"]) == ["d", "role", "i"]
+    assert omitted.sad["a"]["d"] != ""
+    assert omitted.sad["a"]["d"] == sectattr(omitted.sad["a"]).sad["a"]["d"]
+    assert omitted.verify()
+
+    # A compact attribute section stays a SAID string.
+    compact = build(israid=israid, attribute=omitted.sad["a"]["d"])
+    assert compact.sad["a"] == omitted.sad["a"]["d"]
