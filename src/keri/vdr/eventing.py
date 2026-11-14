@@ -1521,7 +1521,27 @@ class Tever:
         self.reger.tvts.put(keys=key, val=serder.raw)
         logger.debug("Tever state: Escrowed anchorless event "
                      "event = %s", serder.ked)
-        return self.reger.taes.put(keys=serder.preb, on=serder.sn, vals=serder.saidb)
+        escrowed = self.reger.taes.put(keys=serder.preb, on=serder.sn, vals=serder.saidb)
+        if escrowed:  # first entry only, so escrow reprocessing does not re-ask
+            self.cueIssuerLogsQuery(seqner=seqner)
+        return escrowed
+
+    def cueIssuerLogsQuery(self, seqner=None):
+        """ Cue a query for the issuer KEL logs missing the anchoring event
+
+        Starts at the first sn not yet known for the issuer (.pre), else 0, and
+        asks the responder to hold the query until it has the anchor sn.
+        Consumers of the cue call the query machinery with the q arguments.
+
+        Parameters:
+            seqner (Seqner): sequence number of the missing anchoring event
+        """
+        kever = self.db.kevers.get(self.pre)
+        start = 0 if kever is None else kever.sn + 1
+        q = dict(r="logs", pre=self.pre, fn=f"{start:x}")
+        if seqner is not None:
+            q["sn"] = seqner.snh
+        self.cues.push(dict(kin="query", q=q))
 
     def getBackerState(self, ked):
         """ Calculate and return the current list of backers for event dict

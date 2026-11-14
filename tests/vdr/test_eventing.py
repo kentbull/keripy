@@ -719,6 +719,58 @@ def test_tevery_process_escrow(mockCoringRandomNonce):
         assert tev.sn == 0
 
 
+def test_tevery_missing_anchor_cues_issuer_logs_query(mockCoringRandomNonce):
+    """First escrow of an anchorless TEL event cues one logs query for the issuer KEL"""
+    with openDB() as db, openKS() as kpr, openReger() as reg:
+        hby, hab = buildHab(db, kpr, version=Vrsn_1_0, kind=Kinds.json)
+
+        vcp = incept(hab.pre, baks=[], toad=0, cnfg=["NB"],
+                     code=MtrDex.Blake3_256, version=Vrsn_1_0, kind=Kinds.json)
+        regk = vcp.pre
+        rseal = SealEvent(i=regk, s=vcp.ked["s"], d=vcp.said)
+
+        seqner = Seqner(sn=1)
+        diger = Diger(qb64b=b'EGe5uFh3t0JglSPQtJJoxCV1RlFoTBept1BPRk3o6hgh')
+
+        tvy = Tevery(reger=reg, db=db)
+        known = db.kevers[hab.pre].sn  # issuer KEL known through sn 0
+
+        with pytest.raises(MissingAnchorError):
+            tvy.processEvent(serder=vcp, seqner=seqner, saider=diger)
+
+        assert list(tvy.cues) == [dict(kin="query",
+                                       q=dict(r="logs", pre=hab.pre,
+                                              fn=f"{known + 1:x}", sn="1"))]
+        tvy.cues.clear()
+
+        tvy.processEscrows()  # still anchorless, reprocessed from escrow
+        assert regk not in tvy.tevers
+        assert not tvy.cues
+
+        hab.rotate(data=[rseal._asdict()], framed=True, gvrsn=Vrsn_1_0,
+                   version=Vrsn_1_0, kind=Kinds.json)
+        tvy.processEscrows()
+        assert regk in tvy.tevers
+        assert not tvy.cues
+
+
+def test_tever_missing_anchor_unknown_issuer_queries_from_zero(mockCoringRandomNonce):
+    """Issuer KEL entirely unknown means the query starts at 0"""
+    with openDB() as db, openKS() as kpr, openReger() as reg:
+        buildHab(db, kpr, version=Vrsn_1_0, kind=Kinds.json)
+        unknown = "EFaYE2LTv0ekIyqoyFHmFtcKTRkRYT0Fhb6Ik2YXoPoA"
+        vcp = incept(unknown, baks=[], toad=0, cnfg=["NB"],
+                     code=MtrDex.Blake3_256, version=Vrsn_1_0, kind=Kinds.json)
+
+        tvy = Tevery(reger=reg, db=db)
+        with pytest.raises(MissingAnchorError):
+            tvy.processEvent(serder=vcp, seqner=Seqner(sn=3),
+                             saider=Diger(qb64b=b'EGe5uFh3t0JglSPQtJJoxCV1RlFoTBept1BPRk3o6hgh'))
+
+        assert list(tvy.cues) == [dict(kin="query",
+                                       q=dict(r="logs", pre=unknown, fn="0", sn="3"))]
+
+
 def test_tevery_process_escrow_anchorless_with_bigers(mockHelpingNowUTC, mockCoringRandomNonce):
     """Escrow a bis event with backer sigs (tibs non-empty), then unescrow so processEscrowAnchorless uses tibs.get."""
     with openDB() as db, openKS() as kpr, openReger() as reg:
