@@ -5523,3 +5523,23 @@ def test_unframed_body_without_attachments_waits():
     with pytest.raises(StopIteration) as info:
         next(parsator)
     assert info.value.value.serder.said == body.said
+
+
+def test_unframed_stream_stays_unframed_after_generic_group():
+    """A GenericGroup is parsed as a frame, but the stream after it is not one.
+    A message that follows the group in two reads must wait for its second half.
+    """
+    signers = Salter(raw=b"ABCDEFGH01234567").signers(count=2, path='psr', temp=True)
+    serders = [incept(keys=[signer.verfer.qb64], **V2_CESR_KWA) for signer in signers]
+    grouped, after = (bytes(messagize(serder, sigers=[signer.sign(serder.raw, index=0)]))
+                      for serder, signer in zip(serders, signers))
+    ims = bytearray(Counter.enclose(qb64=grouped, code=Codens.GenericGroup, version=Vrsn_2_0))
+    ims.extend(after[:100])
+
+    parsator = Parser(version=Vrsn_2_0).groupParsator(ims=ims, framed=False, processive=False)
+    assert next(parsator) is None  # waiting for the rest of the second message
+
+    ims.extend(after[100:])
+    with pytest.raises(StopIteration) as info:
+        next(parsator)
+    assert [exts.serder.said for exts in info.value.value] == [s.said for s in serders]

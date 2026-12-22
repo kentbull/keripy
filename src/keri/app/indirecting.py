@@ -372,7 +372,7 @@ class Indirector(doing.DoDoer):
                             cloned=not self.direct,
                             direct=self.direct)
         self.parser = parsing.Parser(ims=self.client.rxbs,
-                                     framed=True,
+                                     framed=False,  # a message may span several reads
                                      kvy=self.kevery,
                                      version=self.hab.psr.version)
         doers = doers if doers is not None else []

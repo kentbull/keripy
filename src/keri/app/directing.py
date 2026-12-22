@@ -176,7 +176,7 @@ class Reactor(doing.DoDoer):
             self.tvy = None
 
         self.parser = Parser(ims=self.client.rxbs,
-                             framed=True,
+                             framed=False,  # a message may span several reads
                              kvy=self.kevery,
                              tvy=self.tvy,
                              exc=self.exc,
@@ -499,7 +499,7 @@ class Reactant(doing.DoDoer):
         self.kevery.registerReplyRoutes(router=rvy.rtr)
 
         self.parser = Parser(ims=self.remoter.rxbs,
-                             framed=True,
+                             framed=False,  # a message may span several reads
                              kvy=self.kevery,
                              tvy=self.tevery,
                              exc=self.exchanger,

@@ -753,7 +753,7 @@ class TCPMessenger(doing.DoDoer):
 
         client = clienting.Client(host=up.hostname, port=up.port)
         self.parser = parsing.Parser(ims=client.rxbs,
-                                     framed=True,
+                                     framed=False,  # a message may span several reads
                                      kvy=self.kevery,
                                      version=self.version)
 

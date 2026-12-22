@@ -16,11 +16,12 @@ from hio.base import doing
 from hio.help import ogler
 from hio.core.tcp import clienting, serving
 
-from keri import Version, Kinds
-from keri.core import Salter, Diger, MtrDex, incept
+from keri import Version, Kinds, Vrsn_1_0, Vrsn_2_0
+from keri.core import Salter, Diger, MtrDex, SerderKERI, incept
 from keri.app import (Director, Directant, Reactor, Reactant, directing,
                       openHab, openHby, runController)
 from keri.demo import setupDemoController
+from tests.support.transport import makeRemoter
 
 
 
@@ -186,6 +187,30 @@ def test_directing_basic(unused_tcp_port_factory):
     """End Test"""
 
 
+# A read may end inside the body, between body and attachments, or inside an attachment.
+@pytest.mark.parametrize("where", ["body", "boundary", "attachments"])
+@pytest.mark.parametrize("version", [Vrsn_1_0, Vrsn_2_0])
+def test_reactant_parses_message_split_across_reads(directHabs, version, where):
+    """TCP does not keep message boundaries, so a message may arrive in two reads."""
+    alice, bob = directHabs
+    message = alice.msgOwnEvent(sn=0, gvrsn=version)
+    size = SerderKERI(raw=bytes(message)).size
+    split = dict(body=size // 2, boundary=size, attachments=size + 30)[where]
+    remoter = makeRemoter(message[:split])
+    reactant = Reactant(hab=bob, remoter=remoter)
+    dog = reactant.msgDo(tymth=lambda: 0.0, tock=0.0)
+    try:
+        next(dog)
+        next(dog)  # Parse what has arrived.
+        assert alice.pre not in bob.kevers
+
+        remoter.rxbs.extend(message[split:])
+        next(dog)
+        assert alice.pre in bob.kevers
+    finally:
+        dog.close()
+
+
 # With an existing transport error, rejection must retain that original cause.
 @pytest.mark.parametrize("priorFailure", [False, True])
 def test_reactor_logs_response_rejected_after_transmit_cutoff(
@@ -228,7 +253,7 @@ def test_reactant_logs_response_rejected_after_transmit_cutoff(directHabs, monke
     The Remoter rejects the response; the Reactant logs it and stays scheduled.
     """
     _, bob = directHabs
-    remoter = serving.Remoter(ha=("127.0.0.1", 5632), ca=("127.0.0.1", 5633), cs=None)
+    remoter = makeRemoter()
     remoter.txCutoff = True
     remoter.error = ConnectionResetError("peer reset")
     reactant = Reactant(hab=bob, remoter=remoter)
