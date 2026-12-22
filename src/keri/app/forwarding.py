@@ -95,8 +95,8 @@ class Poster(doing.DoDoer):
                         while not transport.done:
                             yield tock
                         for child in children:
-                            if isinstance(child, HTTPStreamMessenger) and not 200 <= child.rep.status < 300:
-                                raise ConfigurationError(f'HTTP submission failed with status {child.rep.status}')
+                            if isinstance(child, HTTPStreamMessenger) and child.failed:
+                                raise ConfigurationError(f'HTTP submission failed: {child.error}')
                     finally:
                         self.remove([transport])
                     self.cues.append(dict(dest=recp, topic=tpc, said=srdr.said))

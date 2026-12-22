@@ -9,10 +9,10 @@ from ...kering import ConfigurationError, ExtractionError
 
 
 class HttpSubmissionError(ConfigurationError):
-    """Retain actual failed HTTP statuses for the selected finite delivery."""
-    def __init__(self, statuses):
-        self.statuses = tuple(statuses)
-        super().__init__(f'HTTP submission failed with statuses {self.statuses}')
+    """Retain the error of each failed HTTP request of one finite delivery."""
+    def __init__(self, errors):
+        self.errors = tuple(errors)
+        super().__init__(f"HTTP submission failed: {'; '.join(map(str, self.errors))}")
 
 
 def messageParts(raw):
@@ -73,8 +73,8 @@ def send(owner, raw, dest, *, topic='credential'):
             owner.check()
             yield owner.tock
         owner.check()
-        failed = [child.rep.status for child in children
-                  if isinstance(child, HTTPStreamMessenger) and not 200 <= child.rep.status < 300]
+        failed = [child.error for child in children
+                  if isinstance(child, HTTPStreamMessenger) and child.failed]
         if failed:
             raise HttpSubmissionError(failed)
     finally:
