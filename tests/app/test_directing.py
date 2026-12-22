@@ -4,19 +4,32 @@ tests.db.dbing module
 
 """
 
+from contextlib import closing
 import logging
 import os
 import socket
 
+import pytest
+
+from hio import hioing
 from hio.base import doing
 from hio.help import ogler
 from hio.core.tcp import clienting, serving
 
 from keri import Version, Kinds
 from keri.core import Salter, Diger, MtrDex, incept
-from keri.app import Director, Directant, Reactor, openHby, runController
+from keri.app import (Director, Directant, Reactor, Reactant, directing,
+                      openHab, openHby, runController)
 from keri.demo import setupDemoController
 
+
+
+@pytest.fixture()
+def directHabs():
+    """Provide temporary sender and receiver habitats for direct-mode tests."""
+    with openHab(name="alice-directing", temp=True) as (_, alice), \
+            openHab(name="bob-directing", temp=True) as (_, bob):
+        yield alice, bob
 
 
 def test_directing_defaults_use_hab_version_and_kind():
@@ -171,6 +184,63 @@ def test_directing_basic(unused_tcp_port_factory):
 
     ogler.resetLevel(level=ogler.level)
     """End Test"""
+
+
+# With an existing transport error, rejection must retain that original cause.
+@pytest.mark.parametrize("priorFailure", [False, True])
+def test_reactor_logs_response_rejected_after_transmit_cutoff(
+        directHabs, monkeypatch, priorFailure):
+    """A terminal client rejects response admission without escaping the Reactor.
+    Log the rejected byte count and preserve an earlier transport error, if any;
+    bytes admitted before failure remain queued and no success is logged.
+    """
+    alice, _ = directHabs
+    with closing(clienting.Client(host="127.0.0.1", port=5631)) as client:
+        reactor = Reactor(hab=alice, client=client)
+        client.tx(b"previously queued response")
+        client.txCutoff = True
+        cause = OSError("original send failure") if priorFailure else None
+        client.error = cause  # Otherwise hio records the admission error itself.
+        errors, infos = [], []
+        monkeypatch.setattr(directing.logger, "error",
+                            lambda msg, *args: errors.append(msg % args))
+        monkeypatch.setattr(directing.logger, "info",
+                            lambda msg, *args: infos.append(msg % args))
+        msg = alice.msgOwnInception()
+
+        reactor.sendMessage(msg, label="receipt")
+
+        assert client.txbs == b"previously queued response"
+        assert len(errors) == 1
+        assert "after transmit cutoff" in errors[0]
+        assert f"rejected={len(msg)}" in errors[0]
+        assert not infos  # Rejected admission must not produce the success log.
+        if priorFailure:
+            assert client.error is cause  # Do not replace the originating failure.
+            assert str(cause) in errors[0]
+        else:
+            assert isinstance(client.error, hioing.TransmitClosedError)
+            assert str(client.error) in errors[0]
+
+
+def test_reactant_logs_response_rejected_after_transmit_cutoff(directHabs, monkeypatch):
+    """A peer reset while Bob still owes responses must not stop his server.
+    The Remoter rejects the response; the Reactant logs it and stays scheduled.
+    """
+    _, bob = directHabs
+    remoter = serving.Remoter(ha=("127.0.0.1", 5632), ca=("127.0.0.1", 5633), cs=None)
+    remoter.txCutoff = True
+    remoter.error = ConnectionResetError("peer reset")
+    reactant = Reactant(hab=bob, remoter=remoter)
+    errors = []
+    monkeypatch.setattr(directing.logger, "error",
+                        lambda msg, *args: errors.append(msg % args))
+
+    reactant.sendMessage(b"receipt", label="receipt")
+
+    assert not remoter.txbs
+    assert len(errors) == 1
+    assert "rejected=7" in errors[0] and "peer reset" in errors[0]
 
 
 def test_runcontroller_demo(unused_tcp_port_factory):
