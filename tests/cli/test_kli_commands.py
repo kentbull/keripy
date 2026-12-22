@@ -643,7 +643,7 @@ def test_run_witness_closes_boot_keeper_before_reopen(monkeypatch):
 
     stopped = False
 
-    def fake_run(doers, expire=0.0):
+    def fake_run(doers, expire=0.0, tock=None):
         nonlocal stopped
         stopped = True
 
