@@ -5543,3 +5543,25 @@ def test_unframed_stream_stays_unframed_after_generic_group():
     with pytest.raises(StopIteration) as info:
         next(parsator)
     assert [exts.serder.said for exts in info.value.value] == [s.said for s in serders]
+
+
+def test_batch_parsator_ends_at_message_boundary():
+    """An unframed batch yields only for missing bytes, and returns once every
+    message it holds is complete, so its caller can tell the two apart."""
+    signer = Salter(raw=b"ABCDEFGH01234567").signers(count=1, path='psr', temp=True)[0]
+    serder = incept(keys=[signer.verfer.qb64], **V2_KWA)
+    msg = bytes(messagize(serder, sigers=[signer.sign(serder.raw, index=0)]))
+    ims = bytearray(msg + msg[:50])
+    parsator = Parser(version=Vrsn_2_0).batchParsator(ims=ims, framed=False, processive=False)
+    assert next(parsator) is None  # the second message is incomplete
+
+    ims.extend(msg[50:])
+    with pytest.raises(StopIteration) as info:
+        next(parsator)
+    okay, batch = info.value.value
+    assert okay and [exts.serder.said for exts in batch] == [serder.said] * 2
+    assert not ims
+
+    with pytest.raises(StopIteration) as info:  # a bad message is logged, not raised
+        next(Parser(version=Vrsn_2_0).batchParsator(ims=bytearray(b"-ZZZbad"), framed=True))
+    assert info.value.value == (False, None)

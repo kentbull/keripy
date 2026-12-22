@@ -649,8 +649,7 @@ class Parser:
 
         result = None
         while ims:  # only process until ims empty (differs here from parsator)
-            try:
-                result = yield from self.groupParsator(ims=ims,
+            okay, batch = yield from self.batchParsator(ims=ims,
                                                         framed=framed,
                                                         piped=piped,
                                                         kvy=kvy,
@@ -661,28 +660,8 @@ class Parser:
                                                         local=local,
                                                         version=version,
                                                         processive=processive)
-
-            except SizedGroupError as ex:  # error inside sized group
-                # processOneIter already flushed group so do not flush stream
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.exception("Parser sized group error: %s", ex)
-                else:
-                    logger.error("Parser sized group error: %s", ex)
-
-            except (ColdStartError, ExtractionError) as ex:  # some extraction error
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.exception("Parser msg extraction error: %s", ex)
-                else:
-                    logger.error("Parser msg extraction error: %s", ex)
-                del ims[:]  # delete rest of stream to force cold restart
-
-            except (ValidationError, Exception) as ex:  # non Extraction Error
-                # Non extraction errors happen after successfully extracted from stream
-                # so we don't flush rest of stream just resume
-                if logger.isEnabledFor(logging.TRACE):
-                    logger.exception("Parser msg non-extraction error: %s", ex)
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.error("Parser msg non-extraction error: %s", ex)
+            if okay:  # a failed batch keeps the result of the one before it
+                result = batch
             yield
 
         return result  # debug parsing when not processive
@@ -850,8 +829,51 @@ class Parser:
 
         result = None
         while True:  # continuous stream processing (differs here from allParsator)
-            try:
-                result = yield from self.groupParsator(ims=ims,
+            okay, batch = yield from self.batchParsator(ims=ims,
+                                                        framed=framed,
+                                                        piped=piped,
+                                                        kvy=kvy,
+                                                        tvy=tvy,
+                                                        exc=exc,
+                                                        rvy=rvy,
+                                                        vry=vry,
+                                                        local=local,
+                                                        version=version,
+                                                        processive=processive)
+            if okay:  # a failed batch keeps the result of the one before it
+                result = batch
+            yield
+
+        return result  # should never return
+
+
+    def batchParsator(self, ims=None, framed=None, piped=None, kvy=None, tvy=None,
+                      exc=None, rvy=None, vry=None, local=None, version=None,
+                      processive=True):
+        """Returns generator to parse messages from ims until it is empty at a
+        message boundary or a message fails. Logs a failure and leaves ims ready
+        for the next batch. Both .parsator and .allParsator are loops over this.
+
+        When framed is False every yield means that a message is incomplete and
+        needs more bytes in ims. A caller that knows no more can arrive, such as
+        after the end of a TCP stream, may treat a yield as a truncated message.
+
+        Parameters are those of .parsator.
+
+        Returns:
+            tuple[bool, Any]: (True, result of .groupParsator) or (False, None)
+                when the batch failed."""
+        ims = ims if ims is not None else self.ims
+        framed = framed if framed is not None else self.framed
+        piped = piped if piped is not None else self.piped
+        kvy = kvy if kvy is not None else self.kvy
+        tvy = tvy if tvy is not None else self.tvy
+        exc = exc if exc is not None else self.exc
+        rvy = rvy if rvy is not None else self.rvy
+        vry = vry if vry is not None else self.vry
+
+        try:
+            result = yield from self.groupParsator(ims=ims,
                                                    framed=framed,
                                                    piped=piped,
                                                    kvy=kvy,
@@ -862,32 +884,31 @@ class Parser:
                                                    local=local,
                                                    version=version,
                                                    processive=processive)
+            return True, result
 
+        except SizedGroupError as ex:  # error inside sized group
+            # processOneIter already flushed group so do not flush stream
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.exception("Parser sized group error: %s", ex)
+            else:
+                logger.error("Parser sized group error: %s", ex)
 
-            except SizedGroupError as ex:  # error inside sized group
-                # processOneIter already flushed group so do not flush stream
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.exception("Parser sized group error: %s", ex)
-                else:
-                    logger.error("Parser sized group error: %s", ex)
+        except (ColdStartError, ExtractionError) as ex:  # some extraction error
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.exception("Parser msg extraction error: %s", ex)
+            else:
+                logger.error("Parser msg extraction error: %s", ex)
+            del ims[:]  # delete rest of stream to force cold restart
 
-            except (ColdStartError, ExtractionError) as ex:  # some extraction error
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.exception("Parser msg extraction error: %s", ex)
-                else:
-                    logger.error("Parser msg extraction error: %s", ex)
-                del ims[:]  # delete rest of stream to force cold restart
+        except (ValidationError, Exception) as ex:  # non Extraction Error
+            # Non extraction errors happen after successfully extracted from stream
+            # so we don't flush rest of stream just resume
+            if logger.isEnabledFor(logging.TRACE):
+                logger.exception("Parser msg non-extraction error: %s", ex)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.error("Parser msg non-extraction error: %s", ex)
 
-            except (ValidationError, Exception) as ex:  # non Extraction Error
-                # Non extraction errors happen after successfully extracted from stream
-                # so we don't flush rest of stream just resume
-                if logger.isEnabledFor(logging.TRACE):
-                    logger.exception("Parser msg non-extraction error: %s", ex)
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.error("Parser msg non-extraction error: %s", ex)
-            yield
-
-        return result  # should never return
+        return False, None
 
 
     def groupParsator(self, ims=None, framed=True, piped=False, kvy=None,
