@@ -133,8 +133,7 @@ class RoleDoer(doing.DoDoer):
 
         self.witpub.msgs.append(dict(pre=self.hab.pre, msg=bytes(msg)))
 
-        while not self.witpub.cues:
-            yield self.tock
+        yield from self.witpub.published(self.tock)
 
         print(f"End role authorization added for role {self.role}")
 

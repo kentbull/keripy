@@ -457,7 +457,7 @@ class WitnessReceiptor(doing.DoDoer):
                 while True:
                     done = True
                     for witer in witers:
-                        if not witer.idle:
+                        if not witer.idle and not witer.failed:
                             yield self.idleTock
                             done = False
                             break
@@ -751,6 +751,9 @@ class WitnessPublisher(doing.DoDoer):
     Sends messages to all current witnesses of given identifier (from hab) and exits.
 
     Removes all Doers and exits as Done once all witnesses have been sent the message.
+    An event that could not be sent to every witness gets no completion cue; it is
+    kept in .failures instead, with the error of each witness that failed.
+
     Could be enhanced to have a `once` method that runs once and cleans up
     and an `all` method that runs and waits for more messages to receipt."""
 
@@ -765,6 +768,7 @@ class WitnessPublisher(doing.DoDoer):
         self.msgs = msgs if msgs is not None else decking.Deck()
         self.cues = cues if cues is not None else decking.Deck()
         self.witers = []
+        self.failures = decking.Deck()
         super(WitnessPublisher, self).__init__(
             doers=[doing.doify(self.sendDo,
                                tock=hby.tocks["witnessPublisher"])], **kwa)
@@ -796,15 +800,21 @@ class WitnessPublisher(doing.DoDoer):
 
                     _ = (yield tock)
 
+                errors = dict()
                 while self.witers:
                     for witer in self.witers.copy():
-                        if witer.idle:
+                        if witer.idle or witer.failed:
+                            if not witer.idle:
+                                errors[witer.wit] = witer.error
                             self.remove([witer])
                             self.witers.remove(witer)
                     if self.witers:
                         yield tock
 
-                self.cues.push(evt)
+                if errors:
+                    self.failures.append(dict(evt=evt, errors=errors))
+                else:
+                    self.cues.push(evt)
 
                 yield tock
 
@@ -824,6 +834,18 @@ class WitnessPublisher(doing.DoDoer):
                 return True
 
         return False
+
+    def published(self, tock=0.0):
+        """Generator that waits for the next publication to finish.
+
+        Raises:
+            ConfigurationError: a witness could not be sent the event."""
+        while not self.cues:
+            if self.failures:
+                errors = self.failures.popleft()["errors"]
+                raise ConfigurationError("publication failed: " + "; ".join(
+                    f"witness {wit}: {error}" for wit, error in errors.items()))
+            yield tock
 
     @property
     def idle(self):

@@ -14,12 +14,13 @@ from hio.base import doing, tyming
 from hio.core.http.clienting import Response
 from hio.core.tcp import serving
 
-from keri.kering import Schemes, Vrsn_1_0, Vrsn_2_0, Kinds
+from keri.kering import ConfigurationError, Schemes, Vrsn_1_0, Vrsn_2_0, Kinds
 from keri.core import Counter, Codens, Salter, SerderKERI, Siger
 from keri.app import (Receiptor, WitnessReceiptor, WitnessPublisher, WitnessInquisitor,
                       runController, openHby, setupWitness)
 from keri.app import agenting, directing, indirecting
 from keri.help import nowIso8601
+from tests.support.scheduling import openDoist
 
 
 def test_tcp_messenger_idle_tracks_delivery():
@@ -438,6 +439,12 @@ class FakeMessenger(doing.Doer):
         super().__init__()
         self.msgs = []
         self.closed = False
+        self.wit = None
+        self.error = None
+
+    @property
+    def failed(self):
+        return self.error is not None
 
     @property
     def idle(self):
@@ -508,6 +515,46 @@ def test_witness_publisher_removes_completed_messengers(monkeypatch):
             assert publisher.idle
         finally:
             doist.exit()
+
+
+def test_witness_publisher_reports_failed_witness(monkeypatch):
+    """One unreachable witness ends the publication without a completion cue,
+    and the next event is still published."""
+    with openHby(name="publisher-failure", temp=True) as hby:
+        wits = [hby.makeHab(name=name, transferable=False).pre for name in ("first", "second")]
+        hab = hby.makeHab(name="controller", wits=wits)
+        messengers = []
+
+        def make_messenger(_hab, wit):
+            messengers.append(FakeMessenger())
+            messengers[-1].wit = wit
+            return messengers[-1]
+
+        monkeypatch.setattr(agenting, "messenger", make_messenger)
+        publisher = WitnessPublisher(hby=hby)
+        first, second = (dict(pre=hab.pre, said=said, msg=b"event") for said in ("one", "two"))
+        publisher.msgs.extend([first, second])
+
+        with openDoist(doers=[publisher], tock=0.03125, limit=1.0) as doist:
+            for _ in range(4):
+                doist.recur()
+            down, up = messengers
+            down.error = error = TimeoutError("no connection")
+            up.msgs.clear()
+            for _ in range(8):
+                doist.recur()
+            assert down.closed and up.closed
+            assert list(publisher.failures) == [dict(evt=first, errors={wits[0]: error})]
+            assert not publisher.cues
+            with pytest.raises(ConfigurationError, match="no connection"):
+                next(publisher.published())
+
+            for messenger in messengers[2:]:
+                messenger.msgs.clear()
+            for _ in range(4):
+                doist.recur()
+            assert list(publisher.cues) == [second]
+            assert publisher.idle
 
 
 def test_witness_publisher_skipped_request_does_not_remain_active():

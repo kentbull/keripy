@@ -84,7 +84,7 @@ class WatchDoer(doing.DoDoer):
                 witer.msgs.append(bytearray(msg))
 
                 start = time.perf_counter()
-                while not witer.idle:
+                while not witer.idle and not witer.failed:
                     end = time.perf_counter()
                     if end - start > 10:
                         break
