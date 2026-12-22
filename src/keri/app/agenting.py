@@ -478,11 +478,14 @@ class WitnessInquisitor(doing.DoDoer):
     based on the locally available endpoint role records for the query target.
     Queries are performed by sending query messages either to a random witness or to the controller or agent that is the target of the query.
 
-    Removes all Doers and exits as Done once the query target has been sent the query message
+    Each attempt includes any introduction and the query. Success in ``sent`` is the
+    query bytes for TCP or its HTTP response. Neither proves that the requested KEL or
+    TEL has arrived; response processing happens elsewhere. A failed attempt is logged
+    and retained, then the next queued query runs. Nothing is retried.
 
     TODO: possibly rename based on the fact that multiple types of targets are supported (controller, agent, witness)"""
 
-    def __init__(self, hby, msgs=None, klas=None, **kwa):
+    def __init__(self, hby, msgs=None, klas=None, queryTimeout=30.0, **kwa):
         """
         Initialize the WitnessInquisitor with the given parameters.
 
@@ -490,20 +493,31 @@ class WitnessInquisitor(doing.DoDoer):
             hby (Habery): Habery context to use to retrieve the source Hab for reading endpoint role records
             klas (class): Type of messenger to use to send messages; defaults to HTTPMessenger; currently unused
             msgs (decking.Deck): query message buffer to be sent to the target or a random witness
+            queryTimeout (float): finite positive scheduler seconds for one attempt, from
+                scheduling its messenger to the end of its TCP receiving
 
         Attributes:
             hby (Habery): Habery context to use to retrieve the source Hab for reading endpoint role records
             klas (class): Type of messenger to use to send messages; defaults to HTTPMessenger; currently unused
             msgs (decking.Deck): query message buffer to be sent to the target or a random witness
-            sent (decking.Deck): buffer for sent messages to track sent queries"""
+            sent (decking.Deck): buffer for sent messages to track sent queries
+            failures (decking.Deck): dicts with the original query request, the selected
+                wit and the typed error of each failed attempt
+            receiving (dict): open TCP queries by request identity, as
+                (request, messenger, deadline)"""
+        self.queryTimeout = float(queryTimeout)
+        if not math.isfinite(self.queryTimeout) or self.queryTimeout <= 0.0:
+            raise ValueError("queryTimeout must be finite and positive")
+        self.failures = decking.Deck()
+        self.receiving = {}
         self.hby = hby
         self.klas = klas if klas is not None else HTTPMessenger
         self.msgs = msgs if msgs is not None else decking.Deck()
         self.sent = decking.Deck()
 
         super(WitnessInquisitor, self).__init__(
-            doers=[doing.doify(self.msgDo,
-                               tock=hby.tocks["witnessInquisitor"])], **kwa)
+            doers=[doing.doify(self.msgDo, tock=hby.tocks["witnessInquisitor"]),
+                   doing.doify(self.receiveDo, tock=hby.tocks["witnessInquisitor"])], **kwa)
 
     def msgDo(self, tymth=None, tock=1.0, **opts):
         """
@@ -563,11 +577,22 @@ class WitnessInquisitor(doing.DoDoer):
                     logger.error(f"must have location in endpoint to query for pre={pre}")
                     continue
 
-                witer = messengerFrom(hab=hab, pre=ctrl, urls=locs)
+                wit, urls = ctrl, locs
             else:
                 wit = random.choice(wits)
-                witer = messenger(hab, wit)
+                urls = hab.fetchUrls(eid=wit)
 
+            try:
+                witer = messengerFrom(hab=hab, pre=wit, urls=urls)
+            except (OSError, ValueError, ConfigurationError) as ex:
+                # OSError: address lookup or client setup failed.
+                # ValueError: invalid endpoint options.
+                # ConfigurationError: no usable endpoint scheme.
+                self._recordFailure(evt, wit, ex)
+                yield tock  # give other doers a turn before the next queued attempt
+                continue
+
+            stop = self.tyme + self.queryTimeout
             self.extend([witer])
 
             msg = hab.query(target, src=witer.wit, route=r, query=q, **kwa)  # Query for remote pre Event
@@ -578,12 +603,91 @@ class WitnessInquisitor(doing.DoDoer):
 
             witer.msgs.append(bytearray(msg))
 
-            while not witer.sent:
+            # The introduction may produce several responses, so wait for the whole batch.
+            while not witer.idle:
+                if witer.failed:
+                    self._recordFailure(evt, wit, witer.error)
+                    self.remove([witer])
+                    break
+                if self.tyme >= stop:
+                    self._recordFailure(evt, wit, TimeoutError(
+                        "witness query dispatch deadline expired"))
+                    self.remove([witer])  # closes the client and its parser child
+                    break
                 yield tock
-
-            self.sent.append(witer.sent.popleft())
+            else:
+                # Successful completion takes precedence over a later transport close.
+                self.sent.append(witer.sent.pop())  # the query was queued last
+                if isinstance(witer, HTTPMessenger):
+                    self.remove([witer])  # HTTP has completed its response
+                else:
+                    # TCP may still receive the queried KEL. Distinguish equal requests
+                    # by object identity; keeping evt prevents reuse of its id.
+                    self.receiving[id(evt)] = (evt, witer, stop)
 
             yield tock
+
+    def receiveDo(self, tymth=None, tock=0.0, **opts):
+        """Bound TCP receive retention independently of later query dispatches.
+
+        Sending is not replay completion. Keep the parser alive until the caller
+        releases its request, transport fails, or the original deadline expires.
+        Track the original request dictionaries returned by query()/telquery(),
+        alongside their messengers and absolute scheduler-time deadlines.
+        Finalization releases all remaining receivers without declaring success.
+
+        Parameters:
+            tymth (callable | None): scheduler clock supplied by the doer runner;
+                the owning inquisitor is wound by msgDo().
+            tock (float): requested interval between checks, in seconds.
+            **opts: additional scheduler options, unused."""
+        yield tock
+        try:
+            while True:
+                for request, messenger, stop in list(self.receiving.values()):
+                    error = messenger.error if messenger.failed else None
+                    if error is None and self.tyme >= stop:
+                        error = TimeoutError("witness query receive lifetime expired")
+                    if error is not None:
+                        self._recordFailure(request, messenger.wit, error)
+                        self.release(request)
+                yield tock
+        finally:
+            for request, _, _ in list(self.receiving.values()):
+                self.release(request)
+
+    def release(self, request):
+        """Release a dispatched TCP query after the owner's completion check.
+
+        Remove the request's retained messenger and its parser children, closing
+        the TCP socket. The caller decides when its required state is satisfied;
+        this method neither checks that state nor emits a success notification.
+
+        Parameters:
+            request (dict): the exact object returned by this inquisitor's
+                query() or telquery(), not a copy or a reconstructed dictionary.
+                It is the queued request description, not the serialized CESR
+                message, an HTTP response, or an entry from the sent queue.
+
+        Matching uses id(request), Python's identity for this object during its
+        lifetime, rather than dictionary equality or a protocol identifier.
+        Separate requests with identical contents therefore release independently.
+        The receiving table retains the original object until cleanup.
+
+        Only dispatched TCP requests in the receiving table are affected.
+        Queued/sending requests, HTTP requests, unknown objects, and requests
+        already released are no-ops. An early call does not schedule a future
+        release; callers must release after dispatch or remove the owning
+        inquisitor to shut down all its work."""
+        retained = self.receiving.pop(id(request), None)
+        if retained is not None:
+            self.remove([retained[1]])
+
+    def _recordFailure(self, query, wit, error):
+        """Retain one attempt failure and log enough context to identify its query."""
+        self.failures.append(dict(query=query, wit=wit, error=error))
+        logger.error("Witness query failed: src=%s target=%s route=%s wit=%s: %s: %s",
+                     query["src"], query["target"], query["r"], wit, type(error).__name__, error)
 
     def query(self, pre, r="logs", sn='0', fn='0', src=None, hab=None, anchor=None, wits=None, **kwa):
         """
@@ -599,7 +703,11 @@ class WitnessInquisitor(doing.DoDoer):
             src (str): qb64 identifier prefix of source of query
             hab (Hab): Hab to use instead of src, if provided, to retrieve endpoint role records from and to perform signing
             anchor (Seal): anchored Seal to search for in the query target
-            wits (list): witnesses to query"""
+            wits (list): witnesses to query
+
+        Returns:
+            dict: the queued request. Pass this exact object, not a copy, to release()
+                once its TCP reply has been processed; callers may ignore it."""
         qry = dict(s=sn, fn=fn)
         if anchor is not None:
             qry["a"] = anchor
@@ -609,6 +717,7 @@ class WitnessInquisitor(doing.DoDoer):
             msg["hab"] = hab
 
         self.msgs.append(msg)
+        return msg
 
     def telquery(self, ri, src=None, i=None, r="tels", hab=None, pre=None, wits=None, **kwa):
         """
@@ -623,13 +732,18 @@ class WitnessInquisitor(doing.DoDoer):
             r (str): query route
             hab (Hab): Hab to use instead of src, if provided, to retrieve endpoint role records from and to perform signing
             pre (str): qb64 identifier prefix of the target being queried
-            wits (list): witnesses to query"""
+            wits (list): witnesses to query
+
+        Returns:
+            dict: the queued request. Pass this exact object, not a copy, to release()
+                once its TCP reply has been processed; callers may ignore it."""
         qry = dict(ri=ri)
         msg = dict(src=src, pre=pre, target=i, r=r, wits=wits, q=qry, kwa=kwa)
         if hab is not None:
             msg["hab"] = hab
 
         self.msgs.append(msg)
+        return msg
 
 
 class WitnessPublisher(doing.DoDoer):
