@@ -6,6 +6,7 @@ keri.app.indirecting module
 simple indirect mode demo support classes
 """
 import datetime
+import math
 import platform
 import falcon
 import time
@@ -38,11 +39,16 @@ from .oobiing import Oobiery, loadEnds as loadOobiingEnds
 
 logger = ogler.getLogger()
 
+HttpTimeout = 30.0  # default idle seconds for witness HTTP and HTTPS connections
+
 
 def setupWitness(hby, alias="witness", mbx=None, aids=None, tcpPort=5631, httpPort=5632,
-                 keypath=None, certpath=None, cafilepath=None, **kwa):
+                 keypath=None, certpath=None, cafilepath=None, httpTimeout=HttpTimeout, **kwa):
     """
-    Setup witness controller and doers"""
+    Setup witness controller and doers
+
+    httpTimeout is the HTTP/HTTPS connection idle timeout in seconds; zero
+    disables idle expiry. It does not configure the separate raw TCP listener."""
     host = "0.0.0.0"
     if platform.system() == "Windows":
         host = "127.0.0.1"
@@ -103,7 +109,8 @@ def setupWitness(hby, alias="witness", mbx=None, aids=None, tcpPort=5631, httpPo
     queryEnd = QueryEnd(hab=hab, reger=reger)
     app.add_route("/query", queryEnd)
 
-    server = createHttpServer(host, httpPort, app, keypath, certpath, cafilepath)
+    server = createHttpServer(host, httpPort, app, keypath, certpath, cafilepath,
+                              httpTimeout=httpTimeout)
     if not server.reopen():
         raise RuntimeError(f"cannot create http server on port {httpPort}")
     httpServerDoer = http.ServerDoer(server=server)
@@ -128,7 +135,8 @@ def setupWitness(hby, alias="witness", mbx=None, aids=None, tcpPort=5631, httpPo
     return doers
 
 
-def createHttpServer(host, port, app, keypath=None, certpath=None, cafilepath=None):
+def createHttpServer(host, port, app, keypath=None, certpath=None, cafilepath=None,
+                     httpTimeout=HttpTimeout):
     """
     Create an HTTP or HTTPS server depending on whether TLS key material is present
 
@@ -142,18 +150,25 @@ def createHttpServer(host, port, app, keypath=None, certpath=None, cafilepath=No
         certpath (string): the file path to the TLS signed certificate
             (public key)
         cafilepath (string): the file path to the TLS CA certificate chain file
+        httpTimeout (float): finite nonnegative idle seconds; zero disables expiry
 
     Returns:
         hio.core.http.Server"""
+    httpTimeout = float(httpTimeout)
+    if not math.isfinite(httpTimeout) or httpTimeout < 0.0:
+        raise ValueError("httpTimeout must be finite and nonnegative")
+
     if keypath is not None and certpath is not None and cafilepath is not None:
+        # HTTP does not override the timeout of an explicitly supplied TLS servant.
         servant = tcp.ServerTls(host=host, certify=False,
                                 keypath=keypath,
                                 certpath=certpath,
                                 cafilepath=cafilepath,
-                                port=port)
+                                port=port,
+                                tymeout=httpTimeout)
         server = http.Server(host=host, port=port, app=app, servant=servant)
     else:
-        server = http.Server(host=host, port=port, app=app)
+        server = http.Server(host=host, port=port, app=app, tymeout=httpTimeout)
     return server
 
 

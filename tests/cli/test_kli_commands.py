@@ -679,6 +679,26 @@ def test_witness_start_arg_parsing():
     assert args.logfile is None
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ([], 30.0),
+        (["--http-timeout", "7.5"], 7.5),
+        (["--http-timeout", "0"], 0.0),
+    ],
+)
+def test_witness_launch_forwards_http_timeout(monkeypatch, options, expected):
+    """Forward the default, custom, or disabled HTTP idle policy from the CLI.
+    Capture the runWitness boundary; the startup test checks the real server.
+    """
+    monkeypatch.setattr(ogler, "level", ogler.level)
+    captured = {}
+    monkeypatch.setattr(witness_start, "runWitness", lambda **kwa: captured.update(kwa))
+    args = _parse(["witness", "start", "--alias", "wit", *options])
+    args.handler(args)
+    assert captured["httpTimeout"] == expected
+
+
 def test_launch_normalizes_loglevel_and_logdir(monkeypatch, tmp_path):
     """launch() must turn a lowercase --loglevel into a numeric level (the .upper()
     fix) and route --logdir straight to ogler.headDirPath."""
