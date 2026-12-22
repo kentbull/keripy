@@ -25,8 +25,9 @@ from keri.app import (MailboxIterable, QryRpyMailboxIterable,
                       QueryEnd, Mailboxer, Receiptor,
                       setupWitness, createHttpServer, openHab, openHby,
                       ReceiptEnd, CESR_CONTENT_TYPE, CESR_DESTINATION_HEADER)
-from keri.app import indirecting
+from keri.app import agenting, indirecting
 from keri.app.httping import CESR_ATTACHMENT_HEADER
+from tests.support.scheduling import openDoist
 from tests.support.transport import witnessTlsFiles
 
 
@@ -511,6 +512,64 @@ def test_create_http_server_rejects_invalid_idle_timeout():
         with pytest.raises(ValueError, match="finite and nonnegative"):
             createHttpServer("127.0.0.1", 5632, falcon.App(),
                                         httpTimeout=timeout)
+
+
+@pytest.fixture
+def witnessTcpSession():
+    """Own a temporary witness, controller, and scheduler without queuing messages."""
+    with (
+        openHby(name="idle-witness", temp=True) as witnessHby,
+        openHby(name="idle-controller", temp=True) as controllerHby,
+    ):
+        # Give hio concrete ephemeral ports: HTTP maps zero to 80, while raw TCP
+        # retains zero in its external address and rejects the accepted connection.
+        with socket.socket() as tcpProbe, socket.socket() as httpProbe:
+            tcpProbe.bind(("127.0.0.1", 0))
+            httpProbe.bind(("127.0.0.1", 0))
+            ports = dict(tcpPort=tcpProbe.getsockname()[1],
+                         httpPort=httpProbe.getsockname()[1])
+        witness = witnessHby.makeHab(name="idle-witness", transferable=False)
+        doers = setupWitness(witnessHby, alias="idle-witness", **ports)
+        server = next(doer.server for doer in doers
+                      if isinstance(doer, tcp.ServerDoer))
+        controller = controllerHby.makeHab(name="controller", wits=[witness.pre])
+        messenger = agenting.TCPMessenger(hab=controller, wit=witness.pre,
+                                          url=f"tcp://127.0.0.1:{ports['tcpPort']}")
+
+        with openDoist(doers=[*doers, messenger], tock=0.03125, limit=5.0) as doist:
+            yield controller, messenger, server, doist
+
+
+def waitForWitnessReceipt(controller, doist, event):
+    """Drive socket I/O and CESR parsing until the event's witness receipt is stored."""
+    deadline = doist.tyme + 3.0
+    while not controller.db.wigs.get(keys=(event.preb, event.saidb)):
+        assert doist.tyme < deadline, "witness receipt did not arrive"
+        doist.recur()
+        time.sleep(0.001)  # Let the OS advance loopback socket delivery.
+
+
+def test_witness_tcp_receipts_survive_idle_gap(witnessTcpSession):
+    """A witness returns receipts on the same TCP connection after an idle gap."""
+    controller, messenger, server, doist = witnessTcpSession
+
+    messenger.msgs.append(controller.msgOwnInception(framed=True))
+    waitForWitnessReceipt(controller, doist, controller.kever.serder)
+    ca, remoter = next(iter(server.ixes.items()))
+
+    # Receipt collection may leave this connection idle before later traffic.
+    # Advance scheduler time beyond hio's one-second server default.
+    idleUntil = doist.tyme + 2.0
+    while doist.tyme < idleUntil:
+        doist.recur()
+        time.sleep(0.001)
+    assert server.ixes.get(ca) is remoter and not remoter.cutoff
+    assert server.tymeout == remoter.tymeout == 0.0
+
+    controller.interact()
+    messenger.msgs.append(controller.msgOwnEvent(sn=1, framed=True))
+    waitForWitnessReceipt(controller, doist, controller.kever.serder)
+    assert server.ixes.get(ca) is remoter  # No reconnect hid an idle closure.
 
 
 def test_receipt_end_returns_bytes_for_v1_receipt():

@@ -48,7 +48,9 @@ def setupWitness(hby, alias="witness", mbx=None, aids=None, tcpPort=5631, httpPo
     Setup witness controller and doers
 
     httpTimeout is the HTTP/HTTPS connection idle timeout in seconds; zero
-    disables idle expiry. It does not configure the separate raw TCP listener."""
+    disables idle expiry. Raw TCP connections have no idle expiry, so a controller
+    can pause to collect other receipts and reuse its connection; they stay open
+    until the peer closes, the transport fails or the witness stops."""
     host = "0.0.0.0"
     if platform.system() == "Windows":
         host = "127.0.0.1"
@@ -119,7 +121,8 @@ def setupWitness(hby, alias="witness", mbx=None, aids=None, tcpPort=5631, httpPo
     regDoer = BaserDoer(baser=reger)
 
     if tcpPort is not None:
-        server = serving.Server(host="", port=tcpPort)
+        # Keep the connection available while the controller collects other receipts.
+        server = serving.Server(host="", port=tcpPort, tymeout=0.0)
         if not server.reopen():
             raise RuntimeError(f"cannot create tcp server on port {tcpPort}")
         serverDoer = serving.ServerDoer(server=server)
