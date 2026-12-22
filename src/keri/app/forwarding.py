@@ -263,8 +263,11 @@ class Poster(doing.DoDoer):
         witer.msgs.append(bytearray(msg))  # make a copy
         self.extend([witer])
 
-        while not witer.idle:
-            _ = (yield tock)
+        try:
+            while not witer.idle:
+                yield tock
+        finally:
+            self.remove([witer])
 
     def forwardToWitness(self, hab, ends, recp, serder, atc, topic, gvrsn=None, tock=None):
         tock = self.deliverTock if tock is None else tock
@@ -296,8 +299,11 @@ class Poster(doing.DoDoer):
         witer.msgs.append(bytearray(msg))  # make a copy
         self.extend([witer])
 
-        while not witer.idle:
-            _ = (yield tock)
+        try:
+            while not witer.idle:
+                yield tock
+        finally:
+            self.remove([witer])
 
 
 class StreamPoster:
