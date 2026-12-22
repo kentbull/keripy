@@ -19,7 +19,8 @@ from hio.base import doing, tyming
 from hio.help import decking
 
 from keri.kering import Schemes, Vrsn_1_0, Vrsn_2_0, Kinds, Ilks, Roles
-from keri.core import SerderKERI, Salter, Kevery, Parser
+from keri.core import (SerderKERI, Salter, Kevery, Parser, Signer, MtrDex, incept,
+                       messagize)
 from keri.db import basing
 from keri.app import (MailboxIterable, QryRpyMailboxIterable,
                       QueryEnd, Mailboxer, Receiptor,
@@ -570,6 +571,53 @@ def test_witness_tcp_receipts_survive_idle_gap(witnessTcpSession):
     messenger.msgs.append(controller.msgOwnEvent(sn=1, framed=True))
     waitForWitnessReceipt(controller, doist, controller.kever.serder)
     assert server.ixes.get(ca) is remoter  # No reconnect hid an idle closure.
+
+
+def strangerInception(controller, witness):
+    """Inception that names another witness and lacks its receipt."""
+    serder = incept(keys=[controller.kever.verfers[0].qb64], code=MtrDex.Blake3_256,
+                    wits=[Signer(transferable=False).verfer.qb64])
+    sigers = controller.mgr.sign(ser=serder.raw, verfers=controller.kever.verfers)
+    return messagize(serder, sigers=sigers, framed=True)
+
+
+def keyStateQuery(controller, witness):
+    """Key state query addressed to the witness."""
+    return controller.query(pre=controller.pre, src=witness, route="ksn")
+
+
+def malformedSourceQuery(controller, witness):
+    """Event query whose src is a list instead of an AID."""
+    return controller.query(pre=controller.pre, src=[], route="logs")
+
+
+@pytest.mark.parametrize("scheme", [Schemes.tcp, Schemes.http])
+@pytest.mark.parametrize("build", [strangerInception, keyStateQuery, malformedSourceQuery])
+def test_witness_outlives_remote_message(witnessTcpSession, build, scheme):
+    """A message any peer can send must not end the witness."""
+    controller, messenger, _, doist = witnessTcpSession
+    messenger.msgs.append(controller.msgOwnInception(framed=True))
+    waitForWitnessReceipt(controller, doist, controller.kever.serder)
+
+    message = build(controller, messenger.wit)
+    if scheme == Schemes.tcp:
+        messenger.msgs.append(message)
+    else:
+        server = next(doer.server for doer in doist.doers
+                      if isinstance(doer, http.ServerDoer))
+        poster = agenting.HTTPMessenger(hab=controller, wit=messenger.wit,
+                                        url=f"http://127.0.0.1:{server.servant.ha[1]}")
+        doist.extend([poster])
+        poster.msgs.append(message)
+        deadline = doist.tyme + 3.0
+        while not poster.sent:
+            assert doist.tyme < deadline, "witness did not answer the POST"
+            doist.recur()
+            time.sleep(0.001)
+
+    controller.interact()
+    messenger.msgs.append(controller.msgOwnEvent(sn=1, framed=True))
+    waitForWitnessReceipt(controller, doist, controller.kever.serder)
 
 
 def test_receipt_end_returns_bytes_for_v1_receipt():

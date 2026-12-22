@@ -5,7 +5,6 @@ keri.app.directing module
 
 simple direct mode demo support classes
 """
-import itertools
 from hio import hioing
 from hio.base import doing
 from hio.help import ogler
@@ -716,10 +715,9 @@ class Reactant(doing.DoDoer):
     def cueDo(self, tymth=None, tock=0.0, **opts):
         """Doer that drains kevery.cues and sends resulting receipt messages.
 
-        In each cycle, iterates hab.processCuesIter over kevery.cues. Each
-        produced message is coerced to bytearray if it arrives as a list of
-        chunks, then transmitted via sendMessage. Yields after each message
-        to throttle output, then yields again at end of each cycle.
+        In each cycle, iterates hab.processCuesIter over kevery.cues and
+        transmits each produced message via sendMessage. Yields after each
+        message to throttle output, then yields again at end of each cycle.
 
         Parameters:
             tymth (callable, optional): Injected tymth closure from the Doist.
@@ -740,9 +738,6 @@ class Reactant(doing.DoDoer):
             self.cueInProgress = bool(self.kevery.cues)
             try:
                 for msg in self.hab.processCuesIter(self.kevery.cues):
-                    if isinstance(msg, list):
-                        msg = bytearray(itertools.chain(*msg))
-
                     self.sendMessage(msg, label="chit or receipt or replay")
                     yield tock  # throttle just do one cue at a time
             finally:

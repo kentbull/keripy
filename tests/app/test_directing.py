@@ -17,7 +17,8 @@ from hio.help import ogler
 from hio.core.tcp import clienting, serving
 
 from keri import Version, Kinds, Vrsn_1_0, Vrsn_2_0
-from keri.core import Salter, Diger, MtrDex, SerderKERI, incept
+from keri.core import (Salter, Diger, MtrDex, SerderKERI, Kevery, Parser, Revery,
+                       Signer, incept, messagize)
 from keri.app import (Director, Directant, Reactor, Reactant, directing,
                       openHab, openHby, runController)
 from keri.demo import setupDemoController
@@ -371,6 +372,87 @@ def test_reactant_tracks_active_response_iterator(directHabs, monkeypatch):
     finally:
         dog.close()
     assert not reactant.cueInProgress
+
+
+def answerOnce(reactant):
+    """Parse a Reactant's buffered input and answer the cues it raises."""
+    dogs = [reactant.msgDo(tymth=lambda: 0.0, tock=0.0),
+            reactant.cueDo(tymth=lambda: 0.0, tock=0.0)]
+    try:
+        for dog in dogs:
+            next(dog)  # enter
+        next(dogs[0])
+        while reactant.kevery.cues:
+            next(dogs[1])
+    finally:
+        for dog in dogs:
+            dog.close()
+
+
+def test_reactant_survives_event_without_enough_witness_receipts(directHabs):
+    """Bob escrows an event whose witnesses have not receipted it, and sends nothing.
+
+    The escrow cues a query that names no one to ask."""
+    alice, bob = directHabs
+    witness = Signer(transferable=False).verfer.qb64  # not Bob, and has not receipted
+    witnessed = incept(keys=[alice.kever.verfers[0].qb64], wits=[witness],
+                       code=MtrDex.Blake3_256)
+    sigers = alice.mgr.sign(ser=witnessed.raw, verfers=alice.kever.verfers)
+    message = messagize(witnessed, sigers=sigers)
+    reactant = Reactant(hab=bob, remoter=makeRemoter(message))
+
+    answerOnce(reactant)
+
+    assert bob.db.pwes.get(keys=witnessed.pre, on=0)
+    assert not reactant.kevery.cues
+    assert not reactant.remoter.txbs
+
+
+def test_reactant_answers_key_state_query(directHabs):
+    """Bob signs the key state Alice asks him for, but not one asked of someone else."""
+    alice, bob = directHabs
+    message = alice.msgOwnInception()
+    message.extend(alice.query(pre=alice.pre, src=bob.pre, route="ksn"))
+    reactant = Reactant(hab=bob, remoter=makeRemoter(message))
+    answerOnce(reactant)
+
+    revery = Revery(db=alice.db)
+    kevery = Kevery(db=alice.db, lax=True, local=False, rvy=revery)
+    kevery.registerReplyRoutes(router=revery.rtr)
+    Parser(kvy=kevery, rvy=revery).parse(ims=bytearray(reactant.remoter.txbs))
+    said = alice.db.knas.get(keys=(alice.pre, bob.pre))
+    assert said is not None
+    assert alice.db.ksns.get(keys=(said.qb64,)).d == alice.kever.serder.said
+
+    message = alice.query(pre=alice.pre, src=alice.pre, route="ksn")
+    reactant = Reactant(hab=bob, remoter=makeRemoter(message))
+    answerOnce(reactant)
+    assert not reactant.remoter.txbs
+
+
+def test_cue_that_raises_does_not_stop_later_cues(directHabs):
+    """A cue Bob cannot process is dropped, and he still answers the next one."""
+    alice, bob = directHabs
+    reactant = Reactant(hab=bob, remoter=makeRemoter())
+    reactant.kevery.cues.extend([dict(kin="receipt"),
+                                 dict(kin="replay", msgs=[b"one", b"two"])])
+    answerOnce(reactant)
+    assert reactant.remoter.txbs == b"onetwo"
+
+
+def test_reactor_sends_replay_messages(directHabs):
+    """A Reactor sends a replay, which is cued as a list of messages, as one stream."""
+    alice, _ = directHabs
+    with closing(clienting.Client(host="127.0.0.1", port=5631)) as client:
+        reactor = Reactor(hab=alice, client=client)
+        reactor.kevery.cues.append(dict(kin="replay", msgs=[b"one", b"two"]))
+        dog = reactor.cueDo(tymth=lambda: 0.0, tock=0.0)
+        try:
+            next(dog)
+            next(dog)
+            assert client.txbs == b"onetwo"
+        finally:
+            dog.close()
 
 
 def test_directant_drains_response_after_peer_half_close(directHabs):
