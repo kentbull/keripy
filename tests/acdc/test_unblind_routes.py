@@ -425,9 +425,8 @@ def signed(side, frame, *, indices=None):
     sigers = side.hab.sign(message.raw)
     if indices is not None:
         sigers = [sigers[index] for index in indices]
-    kwa = (dict(lsgs=[(kever.prefixer, sigers)]) if message.ilk == 'qry' else
-           dict(tsgs=[(kever.prefixer, Number(sn=kever.lastEst.s), Diger(qb64=kever.lastEst.d), sigers)]))
-    result = parsed(messagize(message, gvrsn=V2, **kwa))
+    tsgs = [(kever.prefixer, Number(sn=kever.lastEst.s), Diger(qb64=kever.lastEst.d), sigers)]
+    result = parsed(messagize(message, tsgs=tsgs, gvrsn=V2))
     for field in ('nests', 'bsqs', 'bsss', 'sscs', 'ssts', 'essrs'):
         setattr(result, field, deepcopy(getattr(frame, field)))
     return bytes(serializeParsedSubstream(result))
@@ -518,6 +517,19 @@ def test_openings_exposes_only_authenticated_selected_proofs(fakeHelpingClock):
         h.verifier.route.abandon(h.xid)
         with pytest.raises(ValidationError):
             h.verifier.route.openings(h.xid)
+
+
+def test_query_carries_one_establishment_signature_group():
+    with presentation() as h:
+        for wire in (h.verifier.route.start(h.grant.said), h.verifier.route.requery(h.xid)):
+            frame = parsed(wire)
+            kever = h.verifier.hab.kever
+            (pre, number, diger, sigers), = frame.tsgs
+            assert (pre.qb64, number.sn, diger.qb64) == (
+                h.verifier.hab.pre, kever.lastEst.s, kever.lastEst.d)
+            assert [siger.qb64 for siger in sigers] == [
+                siger.qb64 for siger in h.verifier.hab.sign(frame.serder.raw)]
+            assert not frame.lsgs and not frame.sigers
 
 
 def test_query_with_public_events_needs_one_complete_delivery():

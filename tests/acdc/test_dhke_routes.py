@@ -12,9 +12,9 @@ from keri.acdc import Regery, Registrar, acdcmap, grant, admit, apply, loadHandl
 from keri.acdc.dhking import Dhke, generateKeyPair
 from keri.acdc.ipexing import _normalizeNodeStream, _sign
 from keri.app import openCF, openHby
-from keri.core import (Blinder, Diger, Kevery, Kramer, Matter, MtrDex,
-                       Parser, Salter, SealSource, SerderKERI, Signer, messagize)
-from keri.kering import AuthError, ValidationError
+from keri.core import (Blinder, Codens, Counter, Diger, Kevery, Kramer, Matter, MtrDex,
+                       Number, Parser, Salter, SealSource, SerderKERI, Signer, messagize)
+from keri.kering import AuthError, MissingSignatureError, ValidationError
 from keri.help import helping
 from keri.peer import Exchanger
 
@@ -194,11 +194,8 @@ def test_kram_off_grant_has_no_live_dh_authority():
 
 def resign(side, message, index=None):
     if index is None:
-        return side.hab.endorse(message, last=message.ilk == "qry", gvrsn=V2)
+        return side.hab.endorse(message, last=False, gvrsn=V2)
     signatures = side.hab.sign(ser=message.raw, indexed=True)
-    if message.ilk == "qry":
-        return messagize(serder=message, lsgs=[(side.hab.kever.prefixer, [signatures[index]])], gvrsn=V2)
-    from keri.core import Number
     return messagize(serder=message, tsgs=[(side.hab.kever.prefixer,
         Number(sn=side.hab.kever.lastEst.s), Diger(qb64=side.hab.kever.lastEst.d),
         [signatures[index]])], gvrsn=V2)
@@ -286,6 +283,37 @@ def kramRows(side, author, message):
     db, key = side.hby.db, (author.hab.pre, message.said)
     return [row for row in (db.kramMSGC.get(key), db.kramPMKM.get(key), *db.kramPMKS.get(key))
             if row is not None]
+
+
+def establishmentGroup(hab, sigers):
+    """The one attachment form of an auxiliary message: -C## -X## pre snu dig -K## sigs."""
+    group = Counter.enclose(qb64=b"".join(siger.qb64b for siger in sigers),
+                            code=Codens.ControllerIdxSigs, version=V2)
+    est = hab.kever.lastEst
+    group = hab.kever.prefixer.qb64b + Number(sn=est.s).qb64b + est.d.encode() + group
+    group = Counter.enclose(qb64=group, code=Codens.TransIdxSigGroups, version=V2)
+    return bytes(Counter.enclose(qb64=group, code=Codens.AttachmentGroup, version=V2))
+
+
+def test_query_carries_one_establishment_signature_group():
+    with parties() as setup:
+        issuer = setup.issuer
+        for stream in (issuer.dh.start(setup.grant.said), issuer.dh.requery(setup.xid)):
+            qry = SerderKERI(raw=stream)
+            wanted = establishmentGroup(issuer.hab, issuer.hab.sign(qry.raw))
+            assert stream[qry.size:] == wanted
+            assert wanted.startswith(b"-C") and wanted[4:6] == b"-X"
+
+
+def test_query_signed_with_the_last_establishment_form_is_refused():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        qry = SerderKERI(raw=issuer.dh.start(setup.grant.said))
+        sigers = issuer.hab.sign(qry.raw)
+        with pytest.raises(MissingSignatureError, match="establishment"):
+            issuee.dh.processQuery(qry, lsgs=[(issuer.hab.kever.prefixer, sigers)])
+        receive(issuee, issuer.hab.endorse(qry, last=True, gvrsn=V2))
+        assert not issuee.dh.cues and roots(issuee, setup) == [None]
 
 
 def test_peer_query_and_reply_need_one_complete_delivery():

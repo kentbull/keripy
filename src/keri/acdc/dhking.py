@@ -267,7 +267,7 @@ class Dhke:
                 op["private"][registry], op["public"][registry] = generateKeyPair()
             message = query(pre=self.hab.pre, route=self.Route, replyRoute=self.Route,
                             query=dict(x=xid, pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
-            signed = bytes(self.hab.endorse(message, last=True, gvrsn=Vrsn_2_0))
+            signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
             if self.group:
                 op['proposal'], op['contribution'] = message.raw, signed
             else:
@@ -299,7 +299,7 @@ class Dhke:
             raise ValidationError("DH operation has already completed")
         message = query(pre=self.hab.pre, route=self.Route, replyRoute=self.Route,
                         query=dict(x=xid, pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
-        op["query"] = bytes(self.hab.endorse(message, last=True, gvrsn=Vrsn_2_0))
+        op["query"] = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
         return op["query"]
 
     def _preflight(self, serder, field, role, *, own=False):
@@ -341,7 +341,7 @@ class Dhke:
         ims = bytearray(proposal)
         parsed = Parser(version=Vrsn_2_0).parseOne(ims=ims, processive=False)
         if ims or parsed is None or any(value for key, value in vars(parsed).items()
-                                       if key not in ('serder', 'sigers', 'tsgs', 'lsgs')):
+                                       if key not in ('serder', 'tsgs')):
             raise ValidationError("DH proposal must be one signed query or reply")
         message = parsed.serder
         if message.ilk not in (Ilks.qry, Ilks.rpy):
@@ -356,17 +356,14 @@ class Dhke:
         if op['proposal'] is not None and op['proposal'] != message.raw:
             raise ValidationError("DH proposal body is already frozen")
         kever = self.hab.kever
-        signatures = list(parsed.sigers)
-        signatures.extend(siger for pre, sigers in parsed.lsgs if pre.qb64 == self.hab.pre
-                          for siger in sigers)
-        signatures.extend(siger for pre, number, diger, sigers in parsed.tsgs
-                          if pre.qb64 == self.hab.pre and number.sn == kever.lastEst.s
-                          and diger.qb64 == kever.lastEst.d for siger in sigers)
+        signatures = [siger for pre, number, diger, sigers in parsed.tsgs
+                      if pre.qb64 == self.hab.pre and number.sn == kever.lastEst.s
+                      and diger.qb64 == kever.lastEst.d for siger in sigers]
         _, indices = verifySigs(message.raw, signatures, kever.verfers)
         contribution = self.hab.db.kevers[op['custodian']].fetchLatestContribTo(verfers=kever.verfers)
         if contribution is None or contribution[1] not in indices:
             raise ValidationError("DH proposal lacks the frozen custodian's signature")
-        signed = bytes(self.hab.endorse(message, last=query, gvrsn=Vrsn_2_0))
+        signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
         op['proposal'], op['public'], op['contribution'] = message.raw, dict(public), signed
         return signed
 
@@ -423,29 +420,23 @@ class Dhke:
         self._queries[xid] = (grant.said, expiry, serder, deepcopy(attachments))
         return True
 
-    def processQuery(self, serder, *, lsgs=None, tsgs=None, sigers=None, cigars=None, **kwa):
+    def processQuery(self, serder, *, tsgs=None, cigars=None, **kwa):
         """Authenticate the issuer independently of optional KRAM acceptance."""
         from ..core import messagize, reply
-        from ..kering import Ilks, Kinds, MissingSignatureError, ValidationError, Vrsn_2_0
-        from ..peer.exchanging import verifyQueryAttachments
+        from ..kering import Ilks, Kinds, ValidationError, Vrsn_2_0
+        from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.qry or serder.ked.get("rr") != self.Route:
             raise ValidationError("invalid DH query or return route")
-        if not verifyQueryAttachments(self.exc.hby, serder, lsgs=lsgs,
-                                       tsgs=tsgs, sigers=sigers, cigars=cigars):
-            raise MissingSignatureError("DH query lacks the issuer signature threshold")
-        if self._deferQuery(serder, dict(lsgs=lsgs, tsgs=tsgs, sigers=sigers, cigars=cigars)):
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
+        if self._deferQuery(serder, dict(tsgs=tsgs, cigars=cigars)):
             return
         own = self.group and serder.pre == self.hab.pre
         op, peer = self._preflight(serder, "q", 'issuer' if own else 'issuee', own=own)
         if own and op['proposal'] != serder.raw:
             raise ValidationError("own DH query lacks exact local proposal approval")
         if own:
-            groups = [group for group in tsgs or [] if group[0].qb64 == self.hab.pre]
-            lasts = [group for group in lsgs or [] if group[0].qb64 == self.hab.pre]
             if op['query'] is None:
-                op['query'] = bytes(messagize(serder, tsgs=groups,
-                    lsgs=lasts if not groups else None,
-                    sigers=sigers if not groups and not lasts else None, gvrsn=Vrsn_2_0))
+                op['query'] = bytes(messagize(serder, tsgs=tsgs, gvrsn=Vrsn_2_0))
             if self._custody(op):
                 self.cues.append(dict(kin='query', dest=op['issuee'], msg=op['query']))
             return
