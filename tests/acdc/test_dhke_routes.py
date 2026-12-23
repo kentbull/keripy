@@ -15,7 +15,7 @@ from keri import Vrsn_2_0 as V2
 from keri.acdc import Regery, Registrar, acdcmap, grant, admit, apply, loadHandlers, spurn
 from keri.acdc import dhking
 from keri.acdc.agreeing import peerKey
-from keri.acdc.dhking import Dhke, deriveRoot, generateKeyPair
+from keri.acdc.dhking import Dhke, HeadUnopenableError, deriveRoot, generateKeyPair
 from keri.acdc.ipexing import _normalizeNodeStream, _sign
 from keri.app import openCF, openHby
 from keri.core import (Blinder, Codens, Counter, Diger, Kevery, Kramer, Matter, MtrDex,
@@ -30,8 +30,7 @@ UnusableKeys = PeerKeys["refused"]
 
 
 @contextmanager
-def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_issuer=True,
-            issuerSuite="S0"):
+def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_issuer=True):
     """Two isolated encrypted Haberies; TEL crosses authenticated parser intake."""
     with ExitStack() as stack:
         sides = []
@@ -49,7 +48,7 @@ def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_
             cf = stack.enter_context(openCF(name=name, base="test"))
             cf.put({"kram": {"enabled": enabled, "denials": [],
                     "caches": {"~": [1000, 5000, 60000, 300000, 5000, 60000, 300000]}}})
-            dh = Dhke(hab, exc, issuerSuite=issuerSuite)
+            dh = Dhke(hab, exc)
             hby.rtr.addRoute(Dhke.Route, dh, attachments=True)
             kvy = Kevery(db=hby.db, rvy=hby.rvy, exc=exc, qvy=dh,
                          kramer=Kramer(db=hby.db, cf=cf))
@@ -549,8 +548,12 @@ def test_finish_refuses_without_mutating_pending_evidence(fault, fakeHelpingCloc
             # Model the accepted terminal index supplied by the ordinary owner.
             issuee.hby.db.erpy.pin((setup.grant.said,), Diger(ser=b"accepted terminal reply"))
         before = issuee.hby.db.enst.get((setup.grant.said,))
-        with pytest.raises(ValidationError):
+        # Only an update that opens for nothing we were granted ends the round.
+        isUnopenable = fault == "wrong-target"
+        with pytest.raises(HeadUnopenableError if isUnopenable else ValidationError) as refusal:
             issuee.dh.finish(setup.xid)
+        assert isinstance(refusal.value, HeadUnopenableError) is isUnopenable
+        assert [cue["kin"] for cue in issuee.dh.cues] == (["spurn"] if isUnopenable else [])
         assert issuee.hby.db.enst.get((setup.grant.said,)) == before
         assert issuee.hby.db.exns.get((setup.grant.said,)) is None
         assert list(issuee.hby.db.exrs.getTopItemIter(keys=(setup.grant.said,))) == []
@@ -1320,7 +1323,6 @@ def test_the_first_answer_to_a_grant_is_not_overwritten(fakeHelpingClock):
 
 
 def test_an_issuer_takes_a_spurn_with_any_text_after_the_reply(fakeHelpingClock):
-    """keri-ts sends this text when no key it holds opens the issuer's update."""
     with parties() as setup:
         issuer, issuee = setup.issuer, setup.issuee
         receive(issuee, issuer.dh.start(setup.grant.said))
@@ -1367,62 +1369,162 @@ def issue(setup, roots):
         transfer(setup.issuer, setup.issuee, registry, event)
 
 
-def test_an_issuer_derives_under_s0_unless_told_otherwise():
+def test_no_message_names_the_derivation():
     with parties() as setup:
-        assert Dhke(setup.issuer.hab, setup.issuer.exc).issuerSuite == "S0"
-
-
-@pytest.mark.parametrize("restarted", [False, True])
-@pytest.mark.parametrize("suite", ["S0", "S1"])
-def test_an_issuee_finds_the_suite_of_the_issuer(suite, restarted, fakeHelpingClock):
-    with parties(count=2, issuerSuite=suite) as setup:
         issuer, issuee = setup.issuer, setup.issuee
         stream = issuer.dh.start(setup.grant.said)
         receive(issuee, stream)
         response = issuee.dh.cues.popleft()["msg"]
-        # No message names the suite.
         assert set(SerderKERI(raw=stream).sad["q"]) == {"x", "pk"}
         assert set(SerderKERI(raw=response).sad["a"]) == {"x", "pk"}
-        receive(issuer, response)
-        wanted = [root.qb64 for root in roots(issuer, setup)]
+
+
+def replied(setup):
+    """The issuee has sent its reply and the issuer has read it."""
+    receive(setup.issuee, setup.issuer.dh.start(setup.grant.said))
+    receive(setup.issuer, setup.issuee.dh.cues.popleft()["msg"])
+
+
+def assertRoundIsOver(setup):
+    """The issuee holds no key, no root and no candidate of the round any more."""
+    issuee = setup.issuee
+    assert list(issuee.hby.ks.dhks.getTopItemIter()) == []
+    assert not issuee.dh._operations[setup.xid]["private"]
+    assert not issuee.dh._operations[setup.xid]["candidates"]
+    assert roots(issuee, setup) == [None] * len(setup.registries)
+    assert issuee.hby.db.exns.get((setup.grant.said,)) is None
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_the_first_update_that_does_not_open_declines_the_grant_once(restarted, fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        replied(setup)
         if restarted:
             restart(issuee)
             issuee.dh.approve(setup.grant.said)
-        issue(setup, roots(issuer, setup))
-        assert issuee.dh.finish(setup.xid) is True and issuer.dh.finish(setup.xid) is True
-        assert [root.qb64 for root in roots(issuee, setup)] == wanted
-        assert issuee.hby.db.exns.get((setup.grant.said,)).raw == setup.grant.raw
-
-
-def test_the_two_suites_give_an_issuer_different_roots():
-    with parties() as setup:
-        issuer, issuee = setup.issuer, setup.issuee
-        receive(issuee, issuer.dh.start(setup.grant.said))
-        (candidate,) = issuee.dh._operations[setup.xid]["candidates"]
-        assert list(candidate) == ["S0", "S1"]
-        registry = setup.registries[0].regk
-        assert candidate["S0"][registry].qb64 != candidate["S1"][registry].qb64
-
-
-def test_an_update_under_no_known_suite_does_not_finish():
-    with parties() as setup:
-        issuer, issuee = setup.issuer, setup.issuee
-        receive(issuee, issuer.dh.start(setup.grant.said))
-        receive(issuer, issuee.dh.cues.popleft()["msg"])
-        issue(setup, [Salter()])
-        with pytest.raises(ValidationError, match="does not open"):
+            issuee.dh.cues.clear()  # The stored reply, again.
+        wrong = Salter()
+        issue(setup, [wrong])
+        with pytest.raises(HeadUnopenableError):
             issuee.dh.finish(setup.xid)
+        assertRoundIsOver(setup)
+        (cue,) = issuee.dh.cues
+        assert (cue["kin"], cue["dest"]) == ("spurn", issuer.hab.pre)
+        issuee.dh.cues.clear()
+
+        issue(setup, [wrong])  # A second update that does not open.
+        with pytest.raises(HeadUnopenableError):
+            issuee.dh.finish(setup.xid)
+        receive(issuee, resign(issuer, SerderKERI(raw=issuer.dh._operations[setup.xid]["query"])))
+        issuee.dh.resend()
+        assert not issuee.dh.cues
+
+        receive(issuer, cue["msg"])
+        refusal = issuer.hby.db.exns.get((issuer.hby.db.erpy.get((setup.grant.said,)).qb64,))
+        assert (refusal.route, refusal.sad["a"]) == ("/ipex/spurn", dict(m="dhke-unopenable"))
+        assert issuee.hby.db.erpy.get((setup.grant.said,)).qb64 == refusal.said
+        restart(issuee)
+        with pytest.raises(ValidationError):
+            issuee.dh.approve(setup.grant.said)
+        assert not issuee.dh.cues
 
 
-def test_an_unknown_issuer_suite_is_refused():
-    with parties(approve_issuee=False) as setup:
-        with pytest.raises(ValueError, match="S0 or S1"):
-            Dhke(setup.issuer.hab, setup.issuer.exc, issuerSuite="S2")
+def test_an_issuer_that_finished_still_takes_the_automatic_spurn():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        replied(setup)
+        wrong = Salter()
+        issuer.dh._operations[setup.xid]["candidates"] = [{setup.registries[0].regk: wrong}]
+        issue(setup, [wrong])
+        assert issuer.dh.finish(setup.xid) is True
+        with pytest.raises(HeadUnopenableError):
+            issuee.dh.finish(setup.xid)
+        receive(issuer, issuee.dh.cues.popleft()["msg"])
+        said = issuer.hby.db.erpy.get((setup.grant.said,)).qb64
+        assert issuer.hby.db.exns.get((said,)).route == "/ipex/spurn"
+
+
+def test_a_later_update_that_opens_does_not_save_the_round():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        replied(setup)
+        issue(setup, [Salter()])
+        issue(setup, roots(issuer, setup))
+        with pytest.raises(HeadUnopenableError):
+            issuee.dh.finish(setup.xid)
+        assert [cue["kin"] for cue in issuee.dh.cues] == ["spurn"]
+
+
+def test_one_update_that_does_not_open_ends_the_round_before_the_others_come():
+    with parties(count=2) as setup:
+        issuee = setup.issuee
+        replied(setup)
+        with pytest.raises(ValidationError, match="registry head is unavailable"):
+            issuee.dh.finish(setup.xid)
+        assert not issuee.dh.cues and issuee.dh._operations[setup.xid]["private"]
+        _, event = setup.registrar.issue(setup.registries[1], acdc=setup.nodes[1], salt=Salter().qb64)
+        transfer(setup.issuer, issuee, setup.registries[1], event)
+        with pytest.raises(HeadUnopenableError):
+            issuee.dh.finish(setup.xid)
+        assertRoundIsOver(setup)
+        assert [cue["kin"] for cue in issuee.dh.cues] == ["spurn"]
+
+
+def test_an_update_that_does_not_open_after_the_deadline_sends_nothing(fakeHelpingClock):
+    with parties() as setup:
+        issuee = setup.issuee
+        replied(setup)
+        fakeHelpingClock.advance(seconds=300)
+        issue(setup, [Salter()])
+        for _ in range(2):
+            with pytest.raises(HeadUnopenableError):
+                issuee.dh.finish(setup.xid)
+        assertRoundIsOver(setup)
+        assert not issuee.dh.cues
+        assert issuee.hby.db.erpy.get((setup.grant.said,)) is None
+
+
+def test_no_update_until_the_deadline_sends_nothing(fakeHelpingClock):
+    with parties() as setup:
+        issuee = setup.issuee
+        replied(setup)
+        fakeHelpingClock.advance(seconds=300)
+        with pytest.raises(ValidationError, match="expired") as refusal:
+            issuee.dh.finish(setup.xid)
+        assert not isinstance(refusal.value, HeadUnopenableError)
+        assert not issuee.dh.cues
+
+
+def test_a_grant_that_answers_an_apply_cannot_be_spurned():
+    """IPEX lets a holder spurn only a Grant that opens its exchange."""
+    with parties(opener="apply") as setup:
+        issuee = setup.issuee
+        replied(setup)
+        issue(setup, [Salter()])
+        with pytest.raises(HeadUnopenableError):
+            issuee.dh.finish(setup.xid)
+        assertRoundIsOver(setup)
+        assert not issuee.dh.cues
+
+
+def test_a_rotated_issuee_sends_its_kel_before_the_spurn(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        replied(setup)
+        issue(setup, [Salter()])
+        issuee.hab.rotate(framed=False, gvrsn=V2)
+        with pytest.raises(HeadUnopenableError):
+            issuee.dh.finish(setup.xid)
+        assert [cue["kin"] for cue in issuee.dh.cues] == ["kel", "spurn"]
+        for cue in issuee.dh.cues:
+            receive(issuer, cue["msg"])
+        assert issuer.hby.db.erpy.get((setup.grant.said,)) is not None
 
 
 @pytest.mark.parametrize("index", [0, 1], ids=["code D", "code B"])
 def test_an_issuee_answers_an_ed25519_key_of_the_issuer(index, fakeHelpingClock):
-    """An upstream issuer may send its Ed25519 keys, which only S0 takes."""
+    """An upstream issuer may send its Ed25519 keys."""
     with parties() as setup:
         issuer, issuee = setup.issuer, setup.issuee
         peer, registry = PeerKeys["usable"][0], setup.registries[0].regk
@@ -1430,41 +1532,32 @@ def test_an_issuee_answers_an_ed25519_key_of_the_issuer(index, fakeHelpingClock)
         sad["q"]["pk"][registry] = peer["keys"][index]["qb64"]
         receive(issuee, resign(issuer, SerderKERI(sad=sad, makify=True)))
         response = SerderKERI(raw=issuee.dh.cues.popleft()["msg"])
-        root = deriveRoot(bytes.fromhex(peer["x25519_private_hex"]), suite="S0", role="issuer",
-                          x=setup.xid, grant=setup.grant.said, registry=registry,
-                          issuer=issuer.hab.pre, issuee=issuee.hab.pre,
-                          issuer_pk=peer["keys"][2]["qb64"],
-                          issuee_pk=response.sad["a"]["pk"][registry])
+        root = deriveRoot(bytes.fromhex(peer["x25519_private_hex"]), peer["keys"][2]["qb64"],
+                          response.sad["a"]["pk"][registry])
         issue(setup, [root])
         assert issuee.dh.finish(setup.xid) is True
         assert roots(issuee, setup)[0].qb64 == root.qb64
 
 
-@pytest.mark.parametrize("suite, taken", [("S0", True), ("S1", False)])
-def test_only_an_s0_issuer_takes_an_ed25519_key(suite, taken, fakeHelpingClock):
-    with parties(issuerSuite=suite) as setup:
+def test_an_issuer_takes_an_ed25519_key_of_the_issuee(fakeHelpingClock):
+    with parties() as setup:
         issuer, issuee = setup.issuer, setup.issuee
         peer, registry = PeerKeys["usable"][1], setup.registries[0].regk
         qry = SerderKERI(raw=issuer.dh.start(setup.grant.said))
         receive(issuee, resign(issuer, qry))
-        response = issuee.dh.cues.popleft()["msg"]
-        sad = deepcopy(SerderKERI(raw=response).sad)
+        sad = deepcopy(SerderKERI(raw=issuee.dh.cues.popleft()["msg"]).sad)
         sad["a"]["pk"][registry] = peer["keys"][0]["qb64"]
         receive(issuer, resign(issuee, SerderKERI(sad=sad, makify=True)))
-        assert issuer.dh.peerQueried(setup.xid) is taken
-        if taken:
-            shared = pysodium.crypto_box_beforenm(peerKey(qry.sad["q"]["pk"][registry]).raw,
-                                                  bytes.fromhex(peer["x25519_private_hex"]))
-            assert roots(issuer, setup)[0].raw == shared[:16]
-        else:
-            receive(issuer, response)  # The refused reply did not fix the round.
-            assert issuer.dh.complete(setup.xid)
+        assert issuer.dh.peerQueried(setup.xid)
+        shared = pysodium.crypto_box_beforenm(peerKey(qry.sad["q"]["pk"][registry]).raw,
+                                              bytes.fromhex(peer["x25519_private_hex"]))
+        assert roots(issuer, setup)[0].raw == shared[:16]
 
 
 @pytest.mark.parametrize("kind", ["query", "reply"])
 @pytest.mark.parametrize("case", UnusableKeys, ids=lambda case: case["name"])
 def test_a_message_with_an_unusable_key_is_refused(kind, case, fakeHelpingClock):
-    with parties(issuerSuite="S0") as setup:
+    with parties() as setup:
         issuer, issuee, registry = setup.issuer, setup.issuee, setup.registries[0].regk
         stream = issuer.dh.start(setup.grant.said)
         sender, receiver, field = issuer, issuee, "q"

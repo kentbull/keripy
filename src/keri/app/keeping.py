@@ -916,6 +916,10 @@ class Manager:
         keys = self._registryRootKeys(aid, regid)
         self.ks.rroots.pin(keys, self._encryptRegistryRoot(root))
 
+    def remRegistryRoot(self, aid, regid):
+        """Remove a root that no update of the registry ever opened under."""
+        self.ks.rroots.rem(self._registryRootKeys(aid, regid))
+
     def _encryptRegistryRoot(self, root):
         """Return the ciphertext of one Salt128 root; needs an unlocked Keeper."""
         if not (self.aeid and self.encrypter and self.decrypter):

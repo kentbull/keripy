@@ -59,6 +59,9 @@ def test_registry_root_is_immutable_and_scoped_to_aid_and_registry():
         assert manager.getRegistryRoot(other_aid, REGISTRY).qb64 == OTHER.qb64
         assert manager.getRegistryRoot(AID, other_reg).qb64 == OTHER.qb64
         assert manager.getRegistryRoot(other_aid, other_reg) is None
+        manager.remRegistryRoot(AID, REGISTRY)
+        assert manager.getRegistryRoot(AID, REGISTRY) is None
+        assert manager.getRegistryRoot(AID, other_reg).qb64 == OTHER.qb64
 
 
 @pytest.mark.parametrize('aid,regid', [(AID + '1AAP', REGISTRY),

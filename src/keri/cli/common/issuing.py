@@ -12,7 +12,7 @@ from .negotiating import IpexV2Negotiation
 from .witnessing import witnessAuths
 from ... import Kinds, Vrsn_1_0, Vrsn_2_0
 from ...acdc import Regery, Registrar, ipexing, regeventing
-from ...acdc.dhking import Dhke
+from ...acdc.dhking import Dhke, HeadUnopenableError
 from ...app import (GroupHab, Keeper, MailboxDirector, Notifier,
                     SignifyHab, SignifyGroupHab)
 from ...core import Kevery, Kramer, Parser, SealSource, SerderACDC, messagize
@@ -61,6 +61,22 @@ class IpexV2Issuance(doing.DoDoer):
     def finish(self, xid, grant):
         if not self.dh.finish(xid) or not self.exc.complete(grant):
             raise ConfigurationError('v2 IPEX verification has not accepted the selected Grant')
+
+    def accept(self, xid, grant):
+        """Finish the Grant as its holder. An update that does not open ends the command,
+        after the Spurn that tells the issuer went out."""
+        try:
+            self.finish(xid, grant)
+        except HeadUnopenableError:
+            print(json.dumps(dict(grant=grant, xid=xid, phase='head_unopenable')), flush=True)
+            yield from self.deliver()
+            raise
+
+    def deliver(self):
+        """Send every message that the DH operation cued."""
+        while self.dh.cues:
+            cue = self.dh.cues.popleft()
+            yield from self.send(cue['msg'], cue['dest'])
 
     def evidence(self, event, *, issuer=None):
         sn, said = regeventing.vetAnchor(event, db=self.hby.db, issuer=issuer or self.hab.pre)
@@ -240,9 +256,7 @@ class IpexV2Issuance(doing.DoDoer):
                 return
             while True:
                 self.check()
-                while self.dh.cues:
-                    cue = self.dh.cues.popleft()
-                    yield from self.send(cue['msg'], cue['dest'])
+                yield from self.deliver()
                 if self.dh.complete(xid):
                     break
                 yield from self.settle()
@@ -270,7 +284,7 @@ class IpexV2Issuance(doing.DoDoer):
                     self.check()
                     yield from self.settle()
                 yield from evidencing.acquire(self, [registry], self.dh, xid, evidenceSource)
-                self.finish(xid, message.said)
+                yield from self.accept(xid, message.said)
                 response, atc = ipexing.admit(self.hab, message=args.message, grant=message,
                                              kind=Kinds.json, gvrsn=Vrsn_2_0)
                 self.intake(response.raw + atc, local=True)

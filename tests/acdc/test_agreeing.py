@@ -40,7 +40,9 @@ def test_fresh_keys_are_usable():
 
 
 @pytest.mark.parametrize("value", [
-    None, "", "C", Vectors["own_public_qb64"] + "AAAA", Diger(ser=b"not a public key").qb64])
+    None, "", "C", Vectors["own_public_qb64"][:-1], Vectors["own_public_qb64"] + "AAAA",
+    Vectors["own_public_qb64"] + "=", "Cz" + Vectors["own_public_qb64"][2:],
+    Diger(ser=b"not a public key").qb64])
 def test_anything_but_one_canonical_public_key_is_refused(value):
     with pytest.raises(ValueError):
         peerKey(value)
