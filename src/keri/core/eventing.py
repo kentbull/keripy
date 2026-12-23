@@ -4911,6 +4911,9 @@ class Kevery:
             raise ValidationError(f"No query owner for resource {serder.route}")
 
         # Step 2: KRAM
+        if self.kramer and self._ephemeral(serder) and self.qvy.holdUnread(serder, kwa):
+            return  # its owner may not ask for the sender's key events yet
+
         if self.kramer:
             self.kramer.reconcileConfig()
             result = (self.kramer.intake(serder, kwa, persist=False,

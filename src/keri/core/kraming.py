@@ -747,7 +747,7 @@ class Kramer:
             stale_tsgs=stale_tsgs)
 
     @staticmethod
-    def _signedOnlyByUnseenKeys(senderId, kever, kwa):
+    def signedOnlyByUnseenKeys(senderId, kever, kwa):
         """Report whether every sender signature names an event we do not have.
 
         Such a message can be neither verified nor refused until the sender's
@@ -1212,7 +1212,7 @@ class Kramer:
                 + datetime.timedelta(milliseconds=cache.d + cache.ml))
 
     @staticmethod
-    def _insideWindow(stamp, window, now, drift):
+    def insideWindow(stamp, window, now, drift):
         """Report whether a message is dated inside an application's own window.
 
         Parameters:
@@ -1433,7 +1433,7 @@ class Kramer:
                 rdt = helping.fromIso8601(
                     helping.nowIso8601()).timestamp() * 1000  # ms
                 if window is not None:
-                    if not self._insideWindow(mdts, window, rdt, cacheTypeRecord.d):
+                    if not self.insideWindow(mdts, window, rdt, cacheTypeRecord.d):
                         return None
                 elif not persist:
                     # A stale message must not make us fetch KEL events. The long
@@ -1484,7 +1484,7 @@ class Kramer:
                     return None  # outside timeliness window
 
                 if (not persist and authType != AuthTypes.AttachedSealReference
-                        and self._signedOnlyByUnseenKeys(senderId, kever, kwa)):
+                        and self.signedOnlyByUnseenKeys(senderId, kever, kwa)):
                     sn = kever.sn + 1  # only the next event, never a distant claim
                     error = MissingSenderKeyStateError(
                         f"Sender KEL unavailable for {senderId} at sn={sn}")

@@ -24,7 +24,7 @@ from ..recording import (KeyStateRecord, EventSourceRecord,
                          HabitatRecord, TopicsRecord,
                          OobiRecord, EndpointRecord,
                          LocationRecord, ObservedRecord,
-                         CacheTypeRecord, TxnMsgCacheRecord,
+                         CacheTypeRecord, HeldQueryRecord, TxnMsgCacheRecord,
                          MsgCacheRecord, WellKnownAuthN,
                          ExchangeRegistryStateRecord)
 
@@ -779,6 +779,11 @@ class Baser(LMDBer):
             datetimes, drift, and lag values.
             subkey 'tmsc.'
 
+        .dhqs is named subDB instance of Komer (schema=HeldQueryRecord) for IPEX
+            DH queries that wait for local consent. Maps (sender AID, XID) to
+            one query. Like the pending Grant it names, it is not kept by clean.
+            subkey 'dhqs.'
+
         .kramXDT is named subDB instance of CesrSuber (klas=Dater) for
             KRAM transaction opener datetimes. Maps XID to the opener datetime
             that defines the thread's exchange window across all senders.
@@ -1365,6 +1370,9 @@ class Baser(LMDBer):
                                  klas=TxnMsgCacheRecord)
 
         # KRAM transaction opener datetime — key: XID, value: opener datetime
+        # IPEX DH queries held until local consent, one per (sender AID, XID)
+        self.dhqs = koming.Komer(db=self, subkey='dhqs.', klas=HeldQueryRecord)
+
         self.kramXDT = subing.CesrSuber(db=self, subkey='xdt.', klas=coring.Dater)
 
         # KRAM partially signed multi-key message key (AID.MID) mapped to associated message (SerderKERI)

@@ -9,14 +9,14 @@ import pytest
 from hio.base import doing
 
 from keri import Vrsn_2_0 as V2
-from keri.acdc import Regery, Registrar, acdcmap, grant, admit, apply, loadHandlers
+from keri.acdc import Regery, Registrar, acdcmap, grant, admit, apply, loadHandlers, spurn
 from keri.acdc import dhking
 from keri.acdc.dhking import Dhke, generateKeyPair
 from keri.acdc.ipexing import _normalizeNodeStream, _sign
 from keri.app import openCF, openHby
 from keri.core import (Blinder, Codens, Counter, Diger, Kevery, Kramer, Matter, MtrDex,
                        Number, Parser, Salter, SealSource, SerderKERI, Signer, messagize)
-from keri.kering import AuthError, MissingSignatureError, ValidationError
+from keri.kering import Kinds, AuthError, MissingSignatureError, ValidationError
 from keri.help import helping
 from keri.peer import Exchanger
 
@@ -283,6 +283,26 @@ def test_reply_refusals_write_no_roots(fault, fakeHelpingClock):
         assert all(root is None for root in roots(issuer, setup))
 
 
+def held(side):
+    """Every query that waits for this side's consent, with its (sender, x) key."""
+    return list(side.hby.db.dhqs.getTopItemIter())
+
+
+def heldBody(side):
+    """The body of the only held query."""
+    ((_, record),) = held(side)
+    return Dhke._heldMessage(record)[0].raw
+
+
+def restart(side):
+    """A new process: the same stores, and none of the old owner's memory."""
+    old = side.dh
+    side.dh = side.kvy.qvy = Dhke(side.hab, side.exc)
+    for route in side.hby.rtr.routes:
+        if route.resource is old:
+            route.resource = side.dh
+
+
 def kramRows(side, author, message):
     """Every replay marker and partial signature KRAM keeps for one message."""
     db, key = side.hby.db, (author.hab.pre, message.said)
@@ -391,9 +411,9 @@ def test_peer_query_and_reply_need_one_complete_delivery():
         qry = SerderKERI(raw=stream)
         for index in (0, 1):
             receive(issuee, resign(issuer, qry, index))
-        assert not issuee.dh._queries  # Two partial deliveries never add up.
+        assert held(issuee) == []  # Two partial deliveries never add up.
         receive(issuee, stream)
-        assert issuee.dh._queries and not issuee.dh.cues and roots(issuee, setup) == [None]
+        assert held(issuee) and not issuee.dh.cues and roots(issuee, setup) == [None]
         assert issuee.dh.approve(setup.grant.said) == setup.xid
         response = issuee.dh.cues.popleft()["msg"]
         rpy = SerderKERI(raw=response)
@@ -426,10 +446,11 @@ def test_held_query_waits_for_approval_as_long_as_its_grant(fakeHelpingClock):
         issuer, issuee = setup.issuer, setup.issuee
         stream = issuer.dh.start(setup.grant.said)
         receive(issuee, stream)
-        held = issuee.dh._queries[setup.xid]
+        first = held(issuee)
+        assert [keys for keys, _ in first] == [(issuer.hab.pre, setup.xid)]
         fakeHelpingClock.advance(seconds=290)
         receive(issuee, stream)
-        assert issuee.dh._queries == {setup.xid: held}  # A repeat changes nothing.
+        assert held(issuee) == first  # A repeat changes nothing.
         assert not issuee.dh.cues and roots(issuee, setup) == [None]
         issuee.dh.approve(setup.grant.said)
         response = issuee.dh.cues.popleft()
@@ -722,18 +743,14 @@ def test_a_rotated_issuer_signs_the_same_query_again_behind_its_kel(fakeHelpingC
 def reopen(setup):
     """The issuer starts over with the same Grant, as upstream does after its own expiry."""
     issuer = setup.issuer
-    old = issuer.dh
-    issuer.dh = issuer.kvy.qvy = Dhke(issuer.hab, issuer.exc)
-    for route in issuer.hby.rtr.routes:
-        if route.resource is old:
-            route.resource = issuer.dh
+    restart(issuer)
     issuer.dh.approve(setup.grant.said)
     return issuer.dh.start(setup.grant.said)
 
 
-@pytest.mark.parametrize("held", [0, 1, 4])
-def test_three_later_queries_may_replace_the_first(held, fakeHelpingClock):
-    """``held`` of the four queries arrive before consent; the limit covers both sides of it."""
+@pytest.mark.parametrize("before", [0, 1, 4])
+def test_three_later_queries_may_replace_the_first(before, fakeHelpingClock):
+    """``before`` of the four queries arrive before consent; the limit covers both sides of it."""
     with parties(approve_issuee=False) as setup:
         issuer, issuee = setup.issuer, setup.issuee
         streams = []
@@ -741,15 +758,15 @@ def test_three_later_queries_may_replace_the_first(held, fakeHelpingClock):
             streams.append(reopen(setup))
             fakeHelpingClock.advance(seconds=10)
         *allowed, excess = streams
-        if held == 0:
+        if before == 0:
             issuee.dh.approve(setup.grant.said)
         for number, stream in enumerate(allowed, 1):
             receive(issuee, stream)
-            if number == held:
+            if number == before:
                 assert not issuee.dh.cues
                 issuee.dh.approve(setup.grant.said)
         replies = [cue["msg"] for cue in issuee.dh.cues]
-        assert len(replies) == 5 - max(held, 1) and len(set(replies)) == 1
+        assert len(replies) == 5 - max(before, 1) and len(set(replies)) == 1
         issuee.dh.cues.clear()
         for refused in (excess, allowed[0]):  # One too many, and an older one replayed.
             receive(issuee, refused)
@@ -766,7 +783,7 @@ def test_an_older_query_cannot_replace_the_held_one(fakeHelpingClock):
         newer = reopen(setup)
         receive(issuee, newer)
         receive(issuee, older)
-        assert issuee.dh._queries[setup.xid]["serder"].raw == SerderKERI(raw=newer).raw
+        assert heldBody(issuee) == SerderKERI(raw=newer).raw
 
 
 @pytest.mark.parametrize("used", [0, 1, 2])
@@ -812,3 +829,198 @@ def test_resend_runs_as_a_doer_beside_the_loop_that_drains_cues(fakeHelpingClock
         doist.recur()
         doist.exit()
         assert issuer.dh.cues.popleft()["msg"] == stream
+
+
+def test_a_held_query_survives_a_restart(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        fakeHelpingClock.advance(seconds=200)
+        restart(issuee)
+        assert heldBody(issuee) == SerderKERI(raw=stream).raw
+        issuee.dh.approve(setup.grant.said)
+        assert held(issuee) == []
+        receive(issuer, issuee.dh.cues.popleft()["msg"])
+        assert roots(issuer, setup)[0].qb64 == roots(issuee, setup)[0].qb64
+
+
+def test_an_ended_grant_takes_its_held_query_from_the_store(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        fakeHelpingClock.advance(seconds=300)
+        assert held(issuee)
+        issuee.dh._dropEndedQueries()
+        assert held(issuee) == []
+
+
+def rotated(issuer, stream):
+    """Rotate; return the rotation and the same query signed by the new keys."""
+    rotation = issuer.hab.rotate(framed=False, gvrsn=V2)
+    return rotation, resign(issuer, SerderKERI(raw=stream))
+
+
+def keyStateRequests(side):
+    """Whatever this side would send to learn the sender's next key event."""
+    return ([cue for cue in side.kvy.cues if cue["kin"] == "keystate"]
+            + [cue for cue in side.kvy.kramer.cues if cue["kin"] == "keystate"]
+            + [cue for cue in side.dh.cues if cue["kin"] == "logs"])
+
+
+@pytest.mark.parametrize("known", ["before-consent", "after-consent"])
+def test_a_query_by_unseen_keys_is_held_unread_and_asks_nothing_before_consent(known, fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        rotation, wire = rotated(issuer, issuer.dh.start(setup.grant.said))
+        receive(issuee, wire)
+        ((_, record),) = held(issuee)
+        assert record.unread and keyStateRequests(issuee) == []
+        fakeHelpingClock.advance(seconds=200)
+        issuee.dh.readHeld()
+        assert keyStateRequests(issuee) == []
+        if known == "before-consent":
+            receive(issuee, rotation)
+            issuee.dh.approve(setup.grant.said)
+            assert keyStateRequests(issuee) == []
+        else:
+            issuee.dh.approve(setup.grant.said)
+            issuee.dh.readHeld()  # The later passes wait; they do not ask again.
+            (ask,) = keyStateRequests(issuee)
+            assert ask["dest"] == issuer.hab.pre
+            request = SerderKERI(raw=ask["msg"])
+            assert request.route == "logs" and request.sad["q"]["fn"] == rotation_fn(rotation)
+            issuee.dh.cues.clear()
+            assert roots(issuee, setup) == [None]
+            receive(issuee, rotation)
+            issuee.dh.readHeld()
+        response = issuee.dh.cues.popleft()
+        assert response["kin"] == "reply" and held(issuee) == []
+        receive(issuer, response["msg"])
+        assert roots(issuer, setup)[0].qb64 == roots(issuee, setup)[0].qb64
+
+
+def rotation_fn(rotation):
+    """The first-seen number to ask from; this KEL has no recovery, so it equals ``s``."""
+    return SerderKERI(raw=rotation).sad["s"]
+
+
+@pytest.mark.parametrize("fault", ["forged", "superseded", "outside"])
+def test_an_unread_query_is_authenticated_at_consent(fault, fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        qry = SerderKERI(raw=issuer.dh.start(setup.grant.said))
+        if fault == "outside":
+            sad = deepcopy(qry.sad)
+            sad["dt"] = "2020-01-01T00:00:00.000000+00:00"
+            qry = SerderKERI(sad=sad, makify=True)
+        forged = issuee.hab.sign(qry.raw)
+        rotation, wire = rotated(issuer, qry.raw)
+        if fault == "forged":
+            est = issuer.hab.kever.lastEst
+            wire = messagize(qry, tsgs=[(issuer.hab.kever.prefixer, Number(sn=est.s),
+                                         Diger(qb64=est.d), forged)], gvrsn=V2)
+        receive(issuee, wire)
+        assert held(issuee)
+        receive(issuee, rotation)
+        if fault == "superseded":
+            receive(issuee, issuer.hab.rotate(framed=False, gvrsn=V2))
+        issuee.dh.approve(setup.grant.said)
+        assert held(issuee) == [] and not issuee.dh.cues and roots(issuee, setup) == [None]
+
+
+def test_an_unread_query_never_displaces_a_proven_one(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        first = SerderKERI(raw=issuer.dh.start(setup.grant.said))
+        known = issuer.hab.kever.lastEst
+        old = [(issuer.hab.kever.prefixer, Number(sn=known.s), Diger(qb64=known.d),
+                issuer.hab.sign(first.raw))]
+        issuer.hab.rotate(framed=False, gvrsn=V2)
+        for seconds in (1, 2):  # A later unread query takes the place of an unread one.
+            unread = redated(issuer, first, helping.nowUTC() + timedelta(milliseconds=seconds))
+            receive(issuee, unread)
+            assert heldBody(issuee) == SerderKERI(raw=unread).raw
+        receive(issuee, messagize(first, tsgs=old, gvrsn=V2))
+        receive(issuee, unread)
+        ((_, record),) = held(issuee)
+        assert heldBody(issuee) == first.raw
+        assert not record.unread and record.replacements == 0
+
+
+@pytest.mark.parametrize("kind", [Kinds.cbor, Kinds.mgpk])
+@pytest.mark.parametrize("consent", ["before", "after"])
+def test_binary_queries_and_replies_are_accepted(kind, consent):
+    with parties(approve_issuee=consent == "before") as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+
+        def encoded(stream):
+            sad = deepcopy(SerderKERI(raw=stream).sad)
+            return SerderKERI(sad=sad, kind=kind, makify=True)
+
+        qry = encoded(issuer.dh.start(setup.grant.said))
+        assert qry.kind == kind
+        receive(issuee, resign(issuer, qry))
+        if consent == "after":
+            assert heldBody(issuee) == qry.raw
+            issuee.dh.approve(setup.grant.said)
+        response = encoded(issuee.dh.cues.popleft()["msg"])
+        receive(issuer, resign(issuee, response))
+        assert roots(issuer, setup)[0].qb64 == roots(issuee, setup)[0].qb64
+
+
+@pytest.mark.parametrize("consented", [False, True])
+def test_a_spurn_of_the_pending_grant_ends_the_round(consented, fakeHelpingClock):
+    with parties(approve_issuee=consented) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        if not consented:
+            receive(issuee, stream)
+            assert held(issuee)
+        refusal, atc = spurn(issuee.hab, message="no thank you", spurned=setup.grant)
+        for side in (issuee, issuer):
+            receive(side, refusal.raw + atc)
+            assert side.hby.db.exns.get((refusal.said,)) is not None
+            assert side.exc.pendingGrant(setup.grant.said, xid=setup.xid,
+                sender=issuer.hab.pre, recipient=issuee.hab.pre) is None
+        assert held(issuee) == []
+        receive(issuee, stream)
+        assert held(issuee) == [] and not issuee.dh.cues and roots(issuee, setup) == [None]
+        with pytest.raises(ValidationError):
+            issuee.dh.approve(setup.grant.said)
+        assert copies(issuer, fakeHelpingClock, 10) == []
+
+
+@pytest.mark.parametrize("fault", ["sender", "unsigned-grant"])
+def test_only_the_recipient_may_spurn_an_authenticated_pending_grant(fault):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        refusal, atc = spurn(issuee.hab, message="no", spurned=setup.grant)
+        if fault == "sender":
+            sad = deepcopy(refusal.sad)
+            sad["i"], sad["ri"] = issuer.hab.pre, issuee.hab.pre
+            refusal = SerderKERI(sad=sad, makify=True)
+            wire = resign(issuer, refusal)
+        else:
+            wire = refusal.raw + atc
+            issuee.hby.db.esigs.trim(keys=(setup.grant.said,))
+        receive(issuee, wire)
+        assert issuee.hby.db.exns.get((refusal.said,)) is None
+        assert issuee.hby.db.erpy.get((setup.grant.said,)) is None
+
+
+def test_the_first_accepted_reply_fixes_the_round(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        receive(issuee, issuer.dh.start(setup.grant.said))
+        response = SerderKERI(raw=issuee.dh.cues.popleft()["msg"])
+        receive(issuer, resign(issuee, response))
+        first = roots(issuer, setup)[0].qb64
+        fakeHelpingClock.advance(seconds=10)
+        sad = deepcopy(response.sad)
+        sad["a"]["pk"][setup.registries[0].regk] = generateKeyPair()[1]
+        sad["dt"] = helping.nowIso8601()
+        receive(issuer, resign(issuee, SerderKERI(sad=sad, makify=True)))
+        assert roots(issuer, setup)[0].qb64 == first
+        assert issuer.dh._operations[setup.xid]["peer"] == response.sad["a"]["pk"]

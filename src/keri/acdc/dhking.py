@@ -15,9 +15,13 @@ import pysodium
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ..core import Matter, MtrDex, Prefixer, Saider, Salter, SerderKERI
-from ..help import helping
-from ..kering import AuthError, Ilks, KeriError, ValidationError, Vrsn_2_0
+from ..core import Kramer, Matter, MtrDex, Prefixer, Saider, Salter, SerderKERI
+from ..core.kraming import fetchCacheType
+from ..help import helping, ogler
+from ..kering import AuthError, Ilks, KeriError, Kinds, ValidationError, Vrsn_2_0
+from ..recording import HeldQueryRecord
+
+logger = ogler.getLogger()
 
 
 Domain = b"KERI/ipex/dhke/X25519-HKDF-SHA256-Salt128/v1"
@@ -101,16 +105,18 @@ class Dhke:
     The caller injects this instance as Kevery.qvy and registers it at
     /ipex/dhke on Revery's existing router with ``attachments=True``.
     ``cues`` carries immutable signed bytes as
-    {kin: 'query'|'reply'|'sign'|'kel', dest: aid, msg: bytes}; 'sign' asks
-    local members to review a proposal, and 'kel' is our own KEL, which the
-    peer needs before the message cued after it. A group custodian's retention also
+    {kin: 'query'|'reply'|'sign'|'kel'|'logs', dest: aid, msg: bytes}; 'sign'
+    asks local members to review a proposal, 'kel' is our own KEL, which the
+    peer needs before the message cued after it, and 'logs' asks the peer for
+    key events that we need to read its query. A group custodian's retention also
     cues {kin: 'replicate', gid: aid, registries: [said]} so the application
     sends each root to every other current member (salting.RegistryRoot).
     The application owns delivery.
     JSON bodies preserve registry-keyed maps (native strict map labels cannot
     encode every registry ID). Attachments use the normal V2 CESR framing.
     Operations and retry bytes are process-local. A new instance authorizes
-    nothing; it cannot recover an unfinished exchange's ephemeral keys.
+    nothing; it cannot recover an unfinished exchange's ephemeral keys. Only a
+    peer's query that waits for our consent is stored (``Baser.dhqs``).
 
     A local group explicitly names its already elected coordinator event and
     custodian. Only that member generates/derives keys; other members contribute
@@ -130,7 +136,6 @@ class Dhke:
         self.group = isinstance(hab, GroupHab)
         self.cues = deque()
         self._operations = {}
-        self._queries = {}
 
     def _unlocked(self):
         mgr = self.hab.mgr
@@ -170,6 +175,8 @@ class Dhke:
                   signedAt=None, resendAt=None, resendGap=None,
                   # The peer's accepted query, and the roots of every query accepted so far.
                   asked=None, replacements=0, candidates=[],
+                  # Whether we asked for the key events that an unread held query needs.
+                  fetching=False,
                   coordinator=None, custodian=None, election=None,
                   completed=False, abandoned=False)
         if self.group:
@@ -188,10 +195,13 @@ class Dhke:
         op["registries"] = context[1]
         self._roots(op)
         self._operations[xid] = op
-        waiting = self._queries.pop(xid, None)
-        if waiting is not None and waiting["grant"] == grant and helping.nowUTC() < waiting["expiry"]:
-            op["replacements"] = waiting["replacements"]
-            self.processQuery(waiting["serder"], **waiting["attachments"])
+        waiting = self._heldQueries().get(keys=(issuer, xid))
+        if waiting is not None and waiting.grant == grant and not waiting.unread:
+            self._heldQueries().rem(keys=(issuer, xid))
+            op["replacements"] = waiting.replacements
+            serder, attachments = self._heldMessage(waiting)
+            self.processQuery(serder, **attachments)
+        self.readHeld()
         return xid
 
     @staticmethod
@@ -272,7 +282,6 @@ class Dhke:
         and the already signed bytes.
         """
         from ..core import query
-        from ..kering import Kinds
         xid = self.approve(grant)
         op = self._operations[xid]
         if self.hab.pre != op["issuer"]:
@@ -347,10 +356,11 @@ class Dhke:
                               msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
 
     def resendDo(self, tymth=None, tock=0.0, **kwa):
-        """Doifiable generator that runs ``resend`` once per pass of its Doist."""
+        """Doifiable generator that runs ``resend`` and ``readHeld`` on every pass."""
         yield tock
         while True:
             self.resend()
+            self.readHeld()
             yield tock
 
     def window(self, serder):
@@ -507,10 +517,113 @@ class Dhke:
         if replacements >= MaxQueryReplacements:
             raise ValidationError("too many replacement DH queries for one transaction")
 
-    def _deferQuery(self, serder, attachments):
-        """Hold one authenticated query per ``x`` until our consent or the Grant's end.
+    def _heldQueries(self):
+        """The store of queries that wait for our consent, one per (sender, x)."""
+        return self.exc.hby.db.dhqs
 
-        This keeps public input only; approval still owns all DH effects.
+    def _dropEndedQueries(self):
+        """Remove held queries whose Grant has ended. A held query never outlives it."""
+        held = self._heldQueries()
+        for keys, record in list(held.getTopItemIter()):
+            grant = self.exc.pending(record.grant)
+            deadline = self.exc.exchangeDeadline(grant) if grant is not None else None
+            answered = self.exc.hby.db.erpy.get(keys=(record.grant,)) is not None
+            if deadline is None or answered or helping.nowUTC() >= deadline:
+                held.rem(keys=keys)
+
+    def _hold(self, serder, attachments, grant, *, unread, replacements=0):
+        """Store one query. The stored form keeps any body kind and the signatures."""
+        from ..peer.exchanging import serializeParsedSubstream
+        stream = serializeParsedSubstream(dict(attachments, serder=serder))
+        record = HeldQueryRecord(grant=grant.said, msg=bytes(stream).decode(),
+                                 unread=unread, replacements=replacements)
+        self._heldQueries().pin(keys=(serder.pre, serder.ked["q"]["x"]), val=record)
+
+    @staticmethod
+    def _heldMessage(record):
+        """Return (serder, attachments) of a held query."""
+        from ..core import Parser
+        parsed = Parser(version=Vrsn_2_0).parseOneBare(
+            ims=bytearray(record.msg.encode()), processive=False)
+        return parsed.serder, dict(tsgs=parsed.tsgs, cigars=parsed.cigars)
+
+    def holdUnread(self, serder, kwa):
+        """Hold a query signed by sender keys we have not seen, and ask nobody.
+
+        KRAM would ask for the sender's next key event. Before our consent
+        nothing may leave this wallet because of a Grant, so the query waits
+        unread. ``readHeld`` authenticates it after consent. Returns True when
+        the message was dealt with here.
+        """
+        data = serder.ked.get("q")
+        if serder.ilk != Ilks.qry or not self._wellFormed(data) or data["x"] in self._operations:
+            return False
+        kever = self.hab.db.kevers.get(serder.pre)
+        if kever is None or not Kramer.signedOnlyByUnseenKeys(serder.pre, kever, kwa):
+            return False
+        self._dropEndedQueries()
+        grant = self._pendingGrantFor(serder.pre, data)
+        if grant is None or not serder.verify():
+            return False
+        previous = self._heldQueries().get(keys=(serder.pre, data["x"]))
+        if previous is None or previous.unread:  # Never displace a proven query.
+            self._hold(serder, dict(tsgs=kwa.get("tsgs"), cigars=kwa.get("cigars")),
+                       grant, unread=True)
+        return True
+
+    def readHeld(self):
+        """Authenticate each unread held query whose Grant now has our consent.
+
+        The first call for a query cues a request for the sender's key events
+        that we lack. Later calls wait for them. Run this like ``resend``.
+        """
+        for op in list(self._operations.values()):
+            keys = (op["issuer"], op["x"])
+            if self.hab.pre != op["issuee"] or op["asked"] is not None or op["abandoned"]:
+                continue
+            record = self._heldQueries().get(keys=keys)
+            if record is None:
+                continue
+            serder, attachments = self._heldMessage(record)
+            kever = self.hab.db.kevers[serder.pre]
+            if Kramer.signedOnlyByUnseenKeys(serder.pre, kever, dict(attachments, sigers=[])):
+                if not op["fetching"]:
+                    op["fetching"] = True
+                    self._cueMissingEvents(serder.pre, kever.sn + 1)
+                continue
+            self._heldQueries().rem(keys=keys)
+            try:
+                self.processQuery(serder, **self._currentGroups(serder, attachments))
+            except KeriError as ex:
+                logger.info("Dropped held DH query said=%s: %s", serder.said, ex)
+
+    def _currentGroups(self, serder, attachments):
+        """Return attachments whose groups name the sender's latest establishment event.
+
+        KRAM makes this check for a query it reads on arrival. An unread query
+        never reached KRAM.
+        """
+        latest = self.hab.db.kevers[serder.pre].lastEst
+        groups = [group for group in attachments["tsgs"] or []
+                  if (group[1].sn, group[2].qb64) == (latest.s, latest.d)]
+        window = self.window(serder)
+        now = helping.nowUTC().timestamp() * 1000
+        drift = fetchCacheType(self.hab.db, serder.ilk, serder.route).d
+        if window is None or not Kramer.insideWindow(serder.stamp, window, now, drift):
+            raise ValidationError("held DH query is dated outside its Grant's life")
+        return dict(tsgs=groups, cigars=attachments["cigars"])
+
+    def _cueMissingEvents(self, sender, fn):
+        """Cue a ``logs`` query to a peer for its own key events from ``fn`` on."""
+        msg = self.hab.query(pre=sender, src=sender, route="logs", query=dict(fn=f"{fn:x}"),
+                             pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0, kind=Kinds.json)
+        self.cues.append(dict(kin="logs", dest=sender, msg=bytes(msg)))
+
+    def _deferQuery(self, serder, attachments):
+        """Hold one authenticated query per sender and ``x`` until our consent.
+
+        This stores public input only; approval still owns all DH effects. The
+        query stays through a restart, until its Grant ends.
         """
         data = serder.ked.get("q")
         if (not serder.verify() or serder.pvrsn != Vrsn_2_0 or serder.route != self.Route
@@ -519,8 +632,7 @@ class Dhke:
         xid = data["x"]
         if xid in self._operations or serder.pre == self.hab.pre:
             return False
-        now = helping.nowUTC()
-        self._queries = {x: held for x, held in self._queries.items() if now < held["expiry"]}
+        self._dropEndedQueries()
         grant = self._pendingGrantFor(serder.pre, data)
         if grant is None:
             raise ValidationError("waiting DH query lacks one exact pending Grant scope")
@@ -529,23 +641,21 @@ class Dhke:
         if len(set(data["pk"].values())) != len(data["pk"]):
             raise ValidationError("each registry requires a distinct DH public key")
         replacements = 0
-        previous = self._queries.get(xid)
-        if previous is not None:
-            if previous["grant"] != grant.said:
+        previous = self._heldQueries().get(keys=(serder.pre, xid))
+        if previous is not None and not previous.unread:
+            if previous.grant != grant.said:
                 raise ValidationError("conflicting waiting DH query")
-            if previous["serder"].raw == serder.raw:
+            held, _ = self._heldMessage(previous)
+            if held.raw == serder.raw:
                 return True  # A repeat changes nothing.
-            self._refuseUnlessReplacing(serder, previous["serder"], previous["replacements"])
-            replacements = previous["replacements"] + 1
-        self._queries[xid] = dict(grant=grant.said, expiry=self.exc.exchangeDeadline(grant),
-                                  serder=serder, attachments=deepcopy(attachments),
-                                  replacements=replacements)
+            self._refuseUnlessReplacing(serder, held, previous.replacements)
+            replacements = previous.replacements + 1
+        self._hold(serder, attachments, grant, unread=False, replacements=replacements)
         return True
 
     def processQuery(self, serder, *, tsgs=None, cigars=None, **kwa):
         """Authenticate the issuer independently of optional KRAM acceptance."""
         from ..core import messagize, reply
-        from ..kering import Kinds
         from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.qry or serder.ked.get("rr") != self.Route:
             raise ValidationError("invalid DH query or return route")
@@ -744,8 +854,9 @@ class Dhke:
 
     def abandon(self, xid):
         """Drop ephemeral private keys and refuse further use of this operation."""
-        self._queries.pop(xid, None)
         op = self._operations[xid]
+        if self.hab.pre == op["issuee"]:
+            self._heldQueries().rem(keys=(op["issuer"], xid))
         op["private"].clear()
         op["candidates"].clear()
         op["abandoned"] = True
