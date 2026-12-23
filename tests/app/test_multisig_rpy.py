@@ -51,6 +51,8 @@ def drive(joined, approval):
             next(approval)
         except StopIteration as done:
             return done.value, sends
+        joined.hby.kvy.processEscrows()
+        joined.counselor.processEscrows()
         while joined.postman.evts:
             evt = joined.postman.evts.popleft()
             sends.append(evt)
