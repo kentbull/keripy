@@ -220,3 +220,74 @@ def test_ends_add_marks_v2_framing_of_v1_group_reply():
         finally:
             adding.mux.notifier.noter.close()
             adding.hby.close()
+
+
+@pytest.mark.parametrize('version', [Vrsn_1_0, Vrsn_2_0], ids=['v1', 'v2'])
+def test_join_approves_group_location(monkeypatch, capsys, version):
+    """A location proposal, here from a member with no contact record, is shown and completed."""
+    with participant_stores(temp=False, base=f'rpy-{uuid4().hex}',
+                            version=version) as (hbys, groups, rgys):
+        gid, url = groups[0].pre, 'http://127.0.0.1:5642/group'
+        _, wrapper, attrs, proposer, mux = propose(
+            hbys, groups, rgys, route='/loc/scheme',
+            data=dict(eid=gid, scheme='http', url=url), version=version)
+
+        with restart_join(hbys[1], rgys[1], version=version) as joined:
+            monkeypatch.setattr('builtins.input', lambda prompt: 'y')
+            capsys.readouterr()
+            approved, sends = drive(joined, joined.rpy(attrs))
+
+            assert approved is True
+            shown = capsys.readouterr().out
+            assert f'Endpoint Location (from Unknown Participant {wrapper.pre})' in shown
+            assert f'URL: {url}' in shown
+            assert f'Location {url} added for aid {gid} with scheme http' in shown
+            assert joined.hby.db.locs.get(keys=(gid, 'http')).url == url
+
+            # The proposer completes the threshold from the joiner's copy alone.
+            assert groups[0].db.locs.get(keys=(gid, 'http')) is None
+            proposer.parse(ims=bytearray(sends[0]['serder'].raw + sends[0]['attachment']))
+            mux.rvy.processEscrowReply()
+            assert groups[0].db.locs.get(keys=(gid, 'http')).url == url
+
+
+def test_join_approves_group_end_role_removal(capsys):
+    with participant_stores(temp=False, base=f'rpy-{uuid4().hex}') as (hbys, groups, rgys):
+        gid, eid = groups[0].pre, groups[2].mhab.pre
+        data = dict(cid=gid, role='mailbox', eid=eid)
+        added = reply(pre=gid, route='/end/role/add', data=data, pvrsn=Vrsn_2_0, kind=Kinds.json)
+        for hby in hbys[:2]:
+            for group in groups[:2]:
+                Parser(version=Vrsn_2_0, kvy=hby.kvy, rvy=hby.rvy).parse(
+                    ims=group.endorse(added, gvrsn=Vrsn_2_0), local=True)
+            assert hby.db.ends.get(keys=(gid, 'mailbox', eid)).allowed
+        _, _, attrs, _, _ = propose(hbys, groups, rgys, route='/end/role/cut', data=data)
+
+        with restart_join(hbys[1], rgys[1], auto=True) as joined:
+            approved, sends = drive(joined, joined.rpy(attrs))
+            assert approved is True
+            assert len(sends) == 2
+            assert not joined.hby.db.ends.get(keys=(gid, 'mailbox', eid)).allowed
+            shown = capsys.readouterr().out
+            assert 'Endpoint Role Removal' in shown
+            assert 'End role authorization removed for role mailbox' in shown
+
+
+def test_join_refuses_location_of_another_endpoint_provider():
+    """The group cannot sign for a location that only the endpoint provider may set."""
+    with participant_stores(temp=False, base=f'rpy-{uuid4().hex}') as (hbys, groups, rgys):
+        _, _, attrs, _, _ = propose(
+            hbys, groups, rgys, route='/loc/scheme',
+            data=dict(eid=groups[2].mhab.pre, scheme='http', url='http://127.0.0.1:5642/'))
+        with restart_join(hbys[1], rgys[1], auto=True) as joined:
+            with pytest.raises(ValueError, match='wrong endpoint provider'):
+                next(joined.rpy(attrs))
+            assert not joined.postman.evts
+
+
+def test_join_refuses_unsupported_reply_route_by_name(capsys):
+    with participant_stores(temp=False, base=f'rpy-{uuid4().hex}') as (hbys, groups, rgys):
+        _, _, attrs, _, _ = propose(hbys, groups, rgys, route='/introduce', data=dict(oobi='url'))
+        with restart_join(hbys[1], rgys[1], auto=True) as joined:
+            assert drive(joined, joined.rpy(attrs)) == (False, [])
+            assert 'Unsupported reply route /introduce' in capsys.readouterr().out

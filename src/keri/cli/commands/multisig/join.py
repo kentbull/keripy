@@ -822,27 +822,52 @@ class JoinDoer(doing.DoDoer):
             raise ValueError(f"credential issuer not a valid AID={gid}")
 
         contact = self.org.get(sender)
-        senderAlias = contact['alias']
-
-        cid = rpy['a']['cid']
-        eid = rpy['a']['eid']
-        role = rpy['a']['role']
-
-        if cid == gid:
-            controller = hab.name
+        if contact is None or 'alias' not in contact:
+            senderAlias = f"Unknown Participant {sender}"
         else:
-            raise ValueError(f"Endpoint role authorization request for wrong controller {gid} != {cid}")
+            senderAlias = contact['alias']
 
-        endpoint = self.org.get(eid)
-        if endpoint is None or 'alias' not in endpoint:
-            endpointAlias = "Unknown Endpoint"
+        isEndRole = replyRoute in ('/end/role/add', '/end/role/cut')
+        isLocation = replyRoute == '/loc/scheme'
+
+        if isEndRole:
+            cid = rpy['a']['cid']
+            eid = rpy['a']['eid']
+            role = rpy['a']['role']
+            allow = replyRoute == '/end/role/add'
+
+            if cid != gid:
+                raise ValueError(f"Endpoint role authorization request for wrong controller {gid} != {cid}")
+
+            endpoint = self.org.get(eid)
+            if endpoint is None or 'alias' not in endpoint:
+                endpointAlias = "Unknown Endpoint"
+            else:
+                endpointAlias = endpoint['alias']
+
+            title = "Endpoint Role Authorization" if allow else "Endpoint Role Removal"
+            print(f"\n{title} (from {senderAlias}):")
+            print(f"    Controller: {hab.name} ({cid})")
+            print(f"    Role: {role.capitalize()}")
+            print(f"    Endpoint Provider: {endpointAlias} ({eid})")
+
+        elif isLocation:
+            eid = rpy['a']['eid']
+            scheme = rpy['a']['scheme']
+            url = rpy['a']['url']
+
+            # Only an endpoint provider can sign for its own location.
+            if eid != gid:
+                raise ValueError(f"Location request for wrong endpoint provider {gid} != {eid}")
+
+            print(f"\nEndpoint Location (from {senderAlias}):")
+            print(f"    Endpoint Provider: {hab.name} ({eid})")
+            print(f"    Scheme: {scheme}")
+            print(f"    URL: {url if url else 'none, removes the current location'}")
+
         else:
-            endpointAlias = endpoint['alias']
-
-        print(f"\nEndpoint Role Authorization (from {senderAlias}):")
-        print(f"    Controller: {controller} ({cid})")
-        print(f"    Role: {role.capitalize()}")
-        print(f"    Endpoint Provider: {endpointAlias} ({eid})")
+            print(f"Unsupported reply route {replyRoute} in group reply proposal from {senderAlias}")
+            return False
 
         if self.auto:
             approve = True
@@ -915,12 +940,23 @@ class JoinDoer(doing.DoDoer):
 
                 self.postman.cues.clear()
 
-            while not hab.loadEndRole(cid=cid, role=role, eid=eid):
-                self.rgy.processEscrows()
-                self.rvy.processEscrowReply()
-                yield self.tock
+            if isEndRole:
+                while hab.fetchEndAllowed(cid=cid, role=role, eid=eid) is not allow:
+                    self.rgy.processEscrows()
+                    self.rvy.processEscrowReply()
+                    yield self.tock
 
-            print(f"End role authorization added for role {role}")
+                print(f"End role authorization {'added' if allow else 'removed'} for role {role}")
+            else:
+                while hab.fetchUrl(eid=eid, scheme=scheme) != url:
+                    self.rgy.processEscrows()
+                    self.rvy.processEscrowReply()
+                    yield self.tock
+
+                if url:
+                    print(f"Location {url} added for aid {eid} with scheme {scheme}")
+                else:
+                    print(f"Location removed for aid {eid} with scheme {scheme}")
             return True
 
         return False
