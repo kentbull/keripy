@@ -4913,7 +4913,8 @@ class Kevery:
         # Step 2: KRAM
         if self.kramer:
             self.kramer.reconcileConfig()
-            result = (self.kramer.intake(serder, kwa, persist=False)
+            result = (self.kramer.intake(serder, kwa, persist=False,
+                                         window=self.qvy.window(serder))
                       if self._ephemeral(serder)
                       else self.kramer.intake(serder, kwa))
             if result is None:

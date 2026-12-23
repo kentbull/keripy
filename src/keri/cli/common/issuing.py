@@ -2,7 +2,6 @@
 import json
 import math
 import os
-import time
 from pathlib import Path
 
 from hio.base import doing
@@ -165,6 +164,7 @@ class IpexV2Issuance(doing.DoDoer):
             for filename in args.input:
                 self.intake(Path(filename).read_bytes())
             background.append(mbx)
+            background.append(doing.doify(self.dh.resendDo))
             if group and self.verb == 'grant':
                 from .groupissuing import GroupIssuance
                 self.extend(background)
@@ -221,14 +221,11 @@ class IpexV2Issuance(doing.DoDoer):
             print(json.dumps(dict(grant=message.said, xid=xid, recipient=message.sad['ri'],
                                   phase='selected', registry_issued=False)), flush=True)
             self.extend(background)
-            query, retryAt = None, None
             if self.verb == 'grant':
                 initial = self.public(registry.regk) + message.raw + atc
                 self.record(initial, initial=True)
                 yield from self.send(initial, recp)
-                query = self.dh.start(message.said)
-                yield from self.send(query, recp)
-                retryAt = time.monotonic() + 1.0
+                yield from self.send(self.dh.start(message.said), recp)
             else:
                 tsgs, cigars = verify(self.hby, message)
                 self.record(messagize(message, tsgs=tsgs or None, cigars=cigars or None,
@@ -247,12 +244,6 @@ class IpexV2Issuance(doing.DoDoer):
                     yield from self.send(cue['msg'], cue['dest'])
                 if self.dh.complete(xid):
                     break
-                if query is not None and time.monotonic() >= retryAt:
-                    # start() is deliberately not called again: bytes, keys and
-                    # the original Grant/KRAM lifetime remain frozen.
-                    self.check()
-                    yield from self.send(query, recp)
-                    retryAt = time.monotonic() + 1.0
                 yield from self.settle()
             print(json.dumps(dict(grant=message.said, xid=xid, phase='dh_complete')), flush=True)
             if self.verb == 'grant':

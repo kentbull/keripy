@@ -8,7 +8,7 @@ import pytest
 
 from keri import Vrsn_2_0 as V2
 from keri.acdc import Regery, Registrar, acdcmap, admit, chaining, grant, loadHandlers, regeventing
-from keri.acdc.dhking import Dhke
+from keri.acdc.dhking import Dhke, deriveRoot, generateKeyPair
 from keri.acdc import salting
 from keri.acdc.salting import RegistryRoot
 from keri.acdc.unblinding import Unblind
@@ -16,6 +16,7 @@ from keri.app import Notifier, grouping, openCF, openHby
 from keri.core import (Blinder, Diger, Kevery, Kramer, Matter, MtrDex, Number, Parser, Salter,
                        SealSource, SerderACDC, SerderKERI, Signer, exchange as exchangeMessage,
                        interact, messagize, rotate)
+from keri.help import helping
 from keri.kering import ValidationError
 from keri.peer import Exchanger
 from keri.peer.exchanging import (loadParsedNestedSubstreams, serializeMessage,
@@ -191,8 +192,80 @@ def exchange(setup):
     for members in (issuers, issuees):
         for index, side in enumerate(members):
             private_count = len(side.dh._operations[setup.xid]['private'])
-            assert private_count == 0
+            # Only the issuee's custodian keeps its keys, until a BUP confirms.
+            assert private_count == (members is issuees and index == setup.lead)
             assert (root(side, setup) is not None) == (index == setup.lead)
+
+
+def test_group_query_repeats_and_the_custodian_repeats_the_reply(fakeHelpingClock):
+    with groups() as h:
+        lead, voter = h.issuers
+        cued = []
+        partial = lead.dh.start(h.grant.said)
+        contribution = voter.dh.contribute(h.xid, partial)
+        fakeHelpingClock.advance(seconds=5)
+        lead.dh.resend()
+        assert not lead.dh.cues  # A proposal is never repeated to the peer.
+        for side in h.issuers:
+            receive(side, partial)
+            receive(side, contribution)
+        query = lead.dh.cues.popleft()
+        for _ in range(7):
+            fakeHelpingClock.advance(seconds=1)
+            for side in h.issuers:
+                side.dh.resend()
+            cued.append(list(lead.dh.cues))
+            lead.dh.cues.clear()
+        assert cued == [[query], [], [query], [], [], [], [query]]
+        assert not voter.dh.cues
+        # First read long after KRAM's own window, by every member of the other group.
+        fakeHelpingClock.advance(seconds=200)
+        custodian, member = h.issuees
+        for side in h.issuees:
+            receive(side, query['msg'])
+        proposal = custodian.dh.cues.popleft()['msg']
+        contribution = member.dh.contribute(h.xid, proposal)
+        for side in h.issuees:
+            receive(side, proposal)
+            receive(side, contribution)
+        response = next(cue for cue in custodian.dh.cues if cue['kin'] == 'reply')
+        custodian.dh.cues.clear()
+        fakeHelpingClock.advance(seconds=80)
+        for side in h.issuees:
+            receive(side, query['msg'])
+        assert list(custodian.dh.cues) == [response] and not member.dh.cues
+        for side in h.issuers:
+            receive(side, response['msg'])
+        assert root(lead, h).qb64 == root(custodian, h).qb64
+
+
+def test_group_takes_a_replacement_query_without_a_second_proposal(fakeHelpingClock):
+    with groups() as h:
+        custodian, member = h.issuees
+        partial = h.issuers[0].dh.start(h.grant.said)
+        first = parsed(partial).serder
+        fakeHelpingClock.advance(seconds=10)
+        sad = deepcopy(first.sad)
+        private, public = generateKeyPair()
+        sad['dt'] = helping.nowIso8601()
+        sad['q']['pk'] = {h.registry.regk: public}
+        second = SerderKERI(sad=sad, makify=True)
+        for side in h.issuees:
+            receive(side, signed(first, h.issuers))
+        proposal = custodian.dh.cues.popleft()
+        assert proposal['kin'] == 'sign'
+        for side in h.issuees:
+            receive(side, signed(second, h.issuers))
+        assert not custodian.dh.cues
+        contribution = member.dh.contribute(h.xid, proposal['msg'])
+        receive(custodian, proposal['msg'])
+        receive(custodian, contribution)
+        reply = parsed(next(cue for cue in custodian.dh.cues if cue['kin'] == 'reply')['msg']).serder
+        shared = deriveRoot(private, role='issuer', x=h.xid, grant=h.grant.said,
+            registry=h.registry.regk, issuer=h.issuers[0].hab.pre, issuee=custodian.hab.pre,
+            issuer_pk=public, issuee_pk=reply.sad['a']['pk'][h.registry.regk])
+        assert root(custodian, h).qb64 == shared.qb64
+        assert len(custodian.dh._operations[h.xid]['candidates']) == 2
 
 
 def test_two_groups_issue_same_grant_then_explicitly_copy_root(fakeHelpingClock):

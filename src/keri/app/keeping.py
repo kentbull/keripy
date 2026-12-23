@@ -894,17 +894,29 @@ class Manager:
         unencrypted or locked Keeper state raises AuthError.
         """
         keys = self._registryRootKeys(aid, regid)
-        if not (self.aeid and self.encrypter and self.decrypter):
-            raise AuthError("Registry roots require an encrypted unlocked Keeper")
-        if not isinstance(root, Salter) or root.code != MtrDex.Salt_128:
-            raise ValidationError("Registry root must be a Salt128 primitive")
-        cipher = self.encrypter.encrypt(prim=root)
+        cipher = self._encryptRegistryRoot(root)
         if self.ks.rroots.put(keys, cipher):
             return True
         if self.getRegistryRoot(aid, regid).qb64 != root.qb64:
             raise ValidationError("A different root is already retained for this AID and registry")
         return False
 
+    def pinRegistryRoot(self, aid, regid, root):
+        """Retain one Salt128 root like ``putRegistryRoot``, replacing any other.
+
+        Only the owner of an unconfirmed root may use this, for example a DH
+        operation whose peer sent a replacement query.
+        """
+        keys = self._registryRootKeys(aid, regid)
+        self.ks.rroots.pin(keys, self._encryptRegistryRoot(root))
+
+    def _encryptRegistryRoot(self, root):
+        """Return the ciphertext of one Salt128 root; needs an unlocked Keeper."""
+        if not (self.aeid and self.encrypter and self.decrypter):
+            raise AuthError("Registry roots require an encrypted unlocked Keeper")
+        if not isinstance(root, Salter) or root.code != MtrDex.Salt_128:
+            raise ValidationError("Registry root must be a Salt128 primitive")
+        return self.encrypter.encrypt(prim=root)
 
     @property
     def seed(self):
