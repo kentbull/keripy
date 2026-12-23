@@ -12,7 +12,7 @@ from datetime import timedelta
 
 import pysodium
 
-from ..core import Diger, Kramer, Matter, MtrDex, Prefixer, Salter, SerderKERI
+from ..core import Diger, Kramer, Matter, MtrDex, Prefixer, Salter, SerderACDC, SerderKERI
 from ..core.kraming import fetchCacheType
 from ..help import helping, ogler
 from ..kering import AuthError, Ilks, KeriError, Kinds, ValidationError, Vrsn_2_0
@@ -36,6 +36,16 @@ MaxQueryReplacements = 3
 MaxUnreadQueries = 4
 # Bytes of one such query with its signatures: room for a large group's threshold.
 MaxUnreadQuerySize = 65536
+# The text of the Spurn that a holder sends when an update of the issuer does not open.
+UnopenableText = "dhke-unopenable"
+# The states an update can show. One that opens under any of them proves the root.
+ProvingStates = ("issued", "revoked")
+
+
+class HeadUnopenableError(ValidationError):
+    """An update of the issuer opens under no root of this round, so the round is over."""
+    def __init__(self, xid):
+        super().__init__(f"an update of the issuer does not open in the DH round of {xid}")
 
 
 def generateKeyPair():
@@ -71,12 +81,14 @@ class Dhke:
     The caller injects this instance as Kevery.qvy and registers it at
     /ipex/dhke on Revery's existing router with ``attachments=True``.
     ``cues`` carries immutable signed bytes as
-    {kin: 'query'|'reply'|'sign'|'kel'|'logs', dest: aid, msg: bytes}; 'sign'
-    asks local members to review a proposal, 'kel' is our own KEL, which the
-    peer needs before the message cued after it, and 'logs' asks the peer for
-    key events that we need to read its query. A group custodian's retention also
-    cues {kin: 'replicate', gid: aid, registries: [said]} so the application
-    sends each root to every other current member (salting.RegistryRoot).
+    {kin: 'query'|'reply'|'sign'|'kel'|'logs'|'spurn', dest: aid, msg: bytes};
+    'sign' asks local members to review a proposal, 'kel' is our own KEL, which
+    the peer needs before the message cued after it, 'logs' asks the peer for
+    key events that we need to read its query, and 'spurn' declines the Grant
+    because an update of the issuer does not open (see ``finish``). A group
+    custodian's retention also cues
+    {kin: 'replicate', gid: aid, registries: [said]} so the application sends
+    each root to every other current member (salting.RegistryRoot).
     The application owns delivery.
     JSON bodies preserve registry-keyed maps (native strict map labels cannot
     encode every registry ID). Attachments use the normal V2 CESR framing.
@@ -154,7 +166,7 @@ class Dhke:
                   # When we may ask for the peer's key events again, and the wait after that.
                   askAt=None, askGap=FirstAskGap,
                   coordinator=None, custodian=None, election=None,
-                  completed=False, abandoned=False)
+                  completed=False, abandoned=False, unopenable=False)
         if self.group:
             from ..app.habbing import groupElection
             if not isinstance(coordinator, tuple) or len(coordinator) != 2 or not custodian:
@@ -443,8 +455,12 @@ class Dhke:
         """
         message = SerderKERI(raw=signed)
         op["signedAt"] = self.hab.kever.lastEst.d
-        self._cueOnce(dict(kin="kel", dest=dest, msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
+        self._cueKel(dest)
         return bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
+
+    def _cueKel(self, dest):
+        """Cue our own KEL for a peer that has to see our rotation."""
+        self._cueOnce(dict(kin="kel", dest=dest, msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
 
     def _cueReply(self, op):
         """Cue our one reply for the issuer, signed again first if we rotated since."""
@@ -905,21 +921,25 @@ class Dhke:
             self._retain(op, op["candidates"][-1])
             op["peer"] = dict(peer)
 
-    @staticmethod
-    def _openings(disclosed, roots):
+    @classmethod
+    def _openings(cls, disclosed, roots):
         """Open every disclosed registry head with one candidate's roots, or return None."""
-        from ..core import Blinder, Number
         openings = []
         for nest, head in disclosed:
             node = nest.serder
-            root = roots[node.sad["rd"]]
-            opening = Blinder.unblind(said=head.sad["b"],
-                uuid=Blinder.makeUUID(salt=root.qb64, sn=Number(numh=head.sad["n"]).num),
-                acdc=node.said, states=["issued"])
+            opening = cls._opening(node, head, roots, ("issued",))
             if opening is None or opening.state != "issued" or opening.acdc != node.said:
                 return None
             openings.append((nest, opening))
         return openings
+
+    @staticmethod
+    def _opening(credential, update, roots, states):
+        """Open one update for a credential, or as a placeholder; None when it does not open."""
+        from ..core import Blinder, Number
+        root = roots[credential.sad["rd"]]
+        uuid = Blinder.makeUUID(salt=root.qb64, sn=Number(numh=update.sad["n"]).num)
+        return Blinder.unblind(said=update.sad["b"], uuid=uuid, acdc=credential.said, states=states)
 
     def _openingCandidate(self, op, disclosed):
         """Return the candidate roots that open every head, with the openings.
@@ -932,6 +952,91 @@ class Dhke:
                 return roots, openings
         raise ValidationError("current registry head does not open this credential as issued")
 
+    def _endIfUnopenable(self, op):
+        """End an individual holder's round at the first update that does not open.
+
+        An update that opens under no root of the round shows that the parties
+        do not share one, and no later update changes that. The private keys and
+        every root go. Inside the Grant's life the issuer is told with one cued
+        Spurn, and after it nothing is sent. Raises HeadUnopenableError then, and
+        at each later call.
+        """
+        if op["unopenable"]:
+            raise HeadUnopenableError(op["x"])
+        if not self._awaitsUpdate(op):
+            return
+        updates = self._acceptedUpdates(op)
+        isOpenable = any(self._opensEach(updates, roots) for roots in reversed(op["candidates"]))
+        if isOpenable:  # Also when there is no update yet.
+            return
+        self._unlocked()
+        grant = SerderKERI(raw=op["raw"])
+        refusal = self._decline(grant) if self._mayDecline(grant) else None
+        for registry in op["registries"]:
+            self.hab.mgr.remRegistryRoot(self.hab.pre, registry)
+        self.abandon(op["x"])
+        op["unopenable"] = True
+        if refusal is not None:
+            if self._rotatedSince(op):
+                self._cueKel(op["issuer"])
+            self._cueOnce(dict(kin="spurn", dest=op["issuer"], msg=refusal))
+        raise HeadUnopenableError(op["x"])
+
+    def _awaitsUpdate(self, op):
+        """Report whether an individual holder replied and its Grant has no outcome yet.
+
+        A group's member cannot tell that no other member holds the root.
+        """
+        db = self.exc.hby.db
+        isHolder = not self.group and self.hab.pre == op["issuee"]
+        hasReplied = op["reply"] is not None
+        isAccepted = db.exns.get((op["grant"],)) is not None
+        isAnswered = db.erpy.get((op["grant"],)) is not None
+        isOver = op["abandoned"] or isAccepted or isAnswered
+        return isHolder and hasReplied and not isOver
+
+    def _acceptedUpdates(self, op):
+        """Return (credential, update) for each accepted update of the round's registries."""
+        from .regeventing import vetAnchor
+        store = self.exc.routes["/ipex/grant"].rgy.store
+        updates = []
+        for raw in op["bodies"]:
+            credential = SerderACDC(raw=raw)
+            registry = credential.sad.get("rd")
+            if registry not in op["registries"]:
+                continue
+            sn = 1
+            while (update := store.seqEvent(registry, sn)) is not None:
+                if update.ilk == Ilks.bup:
+                    vetAnchor(update, db=self.exc.hby.db, issuer=op["issuer"])
+                    updates.append((credential, update))
+                sn += 1
+        return updates
+
+    @classmethod
+    def _opensEach(cls, updates, roots):
+        """Report whether every update opens under one candidate's roots, in any state."""
+        return all(cls._opening(credential, update, roots, ProvingStates) is not None
+                   for credential, update in updates)
+
+    def _mayDecline(self, grant):
+        """Report whether the issuer still takes a Spurn of this Grant."""
+        deadline = self.exc.exchangeDeadline(grant)
+        isLive = deadline is not None and helping.nowUTC() < deadline
+        opensExchange = not grant.ked.get("p")  # IPEX takes a Spurn of no other Grant.
+        return isLive and opensExchange
+
+    def _decline(self, grant):
+        """Sign a Spurn, accept it here so that a restart makes no second one, and return it."""
+        from .ipexing import spurn
+        message, atc = spurn(self.hab, message=UnopenableText, spurned=grant,
+                             kind=Kinds.json, gvrsn=Vrsn_2_0)
+        signed = message.raw + bytes(atc)
+        _, attachments = self._parse(signed.decode())
+        if not self.exc.processEvent(serder=message, **attachments):
+            raise ValidationError("the Spurn of an unopenable Grant was not accepted locally")
+        return signed
+
     def finish(self, xid):
         """Complete this issuance's pending Grant from current issued openings.
 
@@ -942,10 +1047,15 @@ class Dhke:
         current authenticated BUP may open the exact credential as 'issued'; a
         later placeholder or another state is deliberately unsupported here.
         Exchanger still owns all authentication, final validation and storage.
+
+        Raises HeadUnopenableError when the round of an individual holder ended
+        because an update opens under none of its roots. Deliver ``cues`` then
+        too: inside the Grant's life they hold the Spurn that tells the issuer.
         """
         from ..peer.exchanging import verify
         from .regeventing import vetAnchor
         op = self._operations[xid]
+        self._endIfUnopenable(op)
         message, nests = self._pending(op)
         db = self.exc.hby.db
         if not op["completed"]:
