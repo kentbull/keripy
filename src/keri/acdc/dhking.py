@@ -454,12 +454,12 @@ class Dhke:
                 signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
                 if self.group:
                     op['proposal'], op['contribution'], op['peer'] = message.raw, signed, dict(peer)
+                    self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
                 else:
                     self._retain(op, peer, roots)
                     op["reply"] = signed
             if self.group:
-                self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=op['contribution']))
-                return
+                return  # A repeated query must not propose the same reply again.
         self.cues.append(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
 
     def processReply(self, *, serder, diger, route, cigars=None, tsgs=None):

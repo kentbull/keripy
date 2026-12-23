@@ -173,6 +173,8 @@ def exchange(setup):
     assert all(root(side, setup) is None for side in setup.members)
     proposal = right.dh.cues.popleft()
     assert proposal['kin'] == 'sign'
+    receive(right, query)  # The peer resends while our members are still signing.
+    assert not right.dh.cues
     voter = issuees[setup.lead + 1]
     other = voter.dh.contribute(setup.xid, proposal['msg'])
     for side in (right, voter):
