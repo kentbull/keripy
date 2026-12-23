@@ -118,10 +118,12 @@ class Dhke:
     The application owns delivery.
     JSON bodies preserve registry-keyed maps (native strict map labels cannot
     encode every registry ID). Attachments use the normal V2 CESR framing.
-    A new instance authorizes nothing until ``approve`` is called again. Two
+    A new instance authorizes nothing until ``approve`` is called again. Three
     things outlive the process: a peer's query that waits for our consent
-    (``Baser.dhqs``), and which Grant has the round of an exchange
-    (``Baser.dhrd``). Every unfinished operation is process-local.
+    (``Baser.dhqs``), which Grant has the round of an exchange together with the
+    one reply this side made (``Baser.dhrd``), and an individual issuee's private
+    keys, encrypted in the Keeper. Such an issuee goes on after a restart with
+    the same reply. Every other unfinished operation is process-local.
 
     A local group explicitly names its already elected coordinator event and
     custodian. Only that member generates/derives keys; other members contribute
@@ -202,8 +204,13 @@ class Dhke:
         if stored is None or stored.grant != grant:
             raise ValidationError("another Grant has the DH round of this exchange")
         op["registries"] = context[1]
-        self._roots(op)
+        if stored.reply:
+            self._resume(op, stored)
+        else:
+            self._roots(op)
         self._operations[xid] = op
+        if op["reply"] is not None:
+            self._cueOnce(dict(kin="reply", dest=issuer, msg=op["reply"]))
         for keys, record in self._held(xid):
             if not record.unread:
                 op["replacements"] += record.replacements
@@ -217,8 +224,42 @@ class Dhke:
         """Return this side's stored round of an exchange, or None."""
         return self.hab.db.dhrd.get(keys=(self.hab.pre, xid))
 
+    def _saveRound(self, op):
+        """Store an individual issuee's reply with all it needs to go on after a restart.
+
+        This happens before a root is retained or the reply is sent, so a reply
+        that left this wallet is always the stored one.
+        """
+        self.hab.mgr.pinDhKeys(self.hab.pre, op["x"], op["private"])
+        stored = self._round(op["x"])
+        stored.reply = op["reply"].decode()
+        stored.queries = [self._stream(query) for query in op["queries"]]
+        stored.replacements = op["replacements"]
+        self.hab.db.dhrd.pin(keys=(self.hab.pre, op["x"]), val=stored)
+
+    def _resume(self, op, stored):
+        """Take up the round of an individual issuee that already replied.
+
+        The stored reply and private keys give the same roots again, so nothing
+        new is made here.
+        """
+        private = self.hab.mgr.getDhKeys(self.hab.pre, op["x"])
+        if set(private) != set(op["registries"]):
+            raise ValidationError("the DH round of this Grant is over")
+        op["private"] = private
+        op["reply"] = stored.reply.encode()
+        op["public"] = dict(SerderKERI(raw=op["reply"]).ked["a"]["pk"])
+        op["replacements"] = stored.replacements
+        for stream in stored.queries:
+            query, _ = self._parse(stream)
+            op["peer"] = dict(query.ked["q"]["pk"])
+            op["candidates"].append(self._derive(op, op["peer"], "issuee"))
+            op["queries"].append(query)
+        op["completed"] = True
+        self._retain(op)
+
     def _dropEnded(self):
-        """Remove held queries of ended rounds, and rounds past their deadline.
+        """Remove held queries and private keys of ended rounds, and rounds past their deadline.
 
         A round that ended early stays until its deadline, so that no other
         Grant can take its place meanwhile.
@@ -230,6 +271,7 @@ class Dhke:
             answered = db.erpy.get(keys=(stored.grant,)) is not None
             if expired or left or answered:
                 self._releaseHeld(xid)
+                self.hab.mgr.remDhKeys(self.hab.pre, xid)
             if expired:
                 db.dhrd.rem(keys=(self.hab.pre, xid))
 
@@ -739,6 +781,7 @@ class Dhke:
                 self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
                 return
             op["reply"] = signed
+            self._saveRound(op)
             self._retain(op)
         # Every copy of the query gets the one stored reply: the issuer may lack it.
         # Copies that arrive before it is sent share it.
@@ -764,6 +807,8 @@ class Dhke:
             op["replacements"] += 1
         self._releaseHeld(op["x"])
         if op["completed"]:
+            if not self.group:
+                self._saveRound(op)
             self._retain(op)
 
     def processReply(self, *, serder, diger, route, cigars=None, tsgs=None, attachments):
@@ -870,6 +915,7 @@ class Dhke:
         if accepted:
             op["private"].clear()
             op["candidates"].clear()
+            self.hab.mgr.remDhKeys(self.hab.pre, xid)
         return accepted
 
     def peerQueried(self, xid):
@@ -905,10 +951,14 @@ class Dhke:
         return op["completed"]
 
     def abandon(self, xid):
-        """Drop ephemeral private keys and refuse further use of this operation."""
+        """Drop private keys and refuse further use of this operation.
+
+        A round in which this side already replied is then over for good.
+        """
         op = self._operations[xid]
         if self.hab.pre == op["issuee"]:
             self._releaseHeld(xid)
+            self.hab.mgr.remDhKeys(self.hab.pre, xid)
         op["private"].clear()
         op["candidates"].clear()
         op["abandoned"] = True

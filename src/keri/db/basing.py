@@ -785,8 +785,8 @@ class Baser(LMDBer):
             subkey 'dhqs.'
 
         .dhrd is named subDB instance of Komer (schema=DhkeRoundRecord) for IPEX
-            DH rounds. Maps (local AID, XID) to the Grant that owns the round.
-            Not kept by clean either.
+            DH rounds. Maps (local AID, XID) to the Grant that owns the round and
+            to the one reply this side made. Not kept by clean either.
             subkey 'dhrd.'
 
         .kramXDT is named subDB instance of CesrSuber (klas=Dater) for

@@ -546,9 +546,16 @@ class DhkeRoundRecord:
     Attributes:
         grant (str): SAID of the Grant that owns the round
         due (str): ISO-8601 exchange deadline of that Grant
+        reply (str): the one signed reply of an individual; only this says that
+            this side already replied
+        queries (list): the accepted queries that the reply answers, oldest first
+        replacements (int): how many queries replaced the first one
     """
     grant: str = ''
     due: str = ''
+    reply: str = ''
+    queries: list[str] = field(default_factory=list)
+    replacements: int = 0
 
 
 @dataclass

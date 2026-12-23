@@ -1045,6 +1045,95 @@ def forgedUnread(setup, message, milliseconds=1):
     return messagize(forged, tsgs=unseenGroup(setup.issuer, junk), gvrsn=V2)
 
 
+def test_a_forged_unread_query_cannot_bring_a_second_reply_after_a_restart(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, forgedUnread(setup, SerderKERI(raw=stream)))
+        ((_, record),) = held(issuee)
+        assert record.unread
+        issuee.dh.approve(setup.grant.said)
+        issuee.dh.cues.clear()  # The request for the key events that the forgery names.
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()
+        assert response["kin"] == "reply"
+        root = roots(issuee, setup)[0].qb64
+        assert held(issuee) == []  # The answered round has no use for another query.
+        restart(issuee)
+        receive(issuee, forgedUnread(setup, SerderKERI(raw=stream), 2))
+        issuee.dh.approve(setup.grant.said)
+        replies = [cue for cue in issuee.dh.cues if cue["kin"] == "reply"]
+        assert replies == [response] and roots(issuee, setup)[0].qb64 == root
+        assert held(issuee) == []
+
+
+def answeredTwice(setup, clock):
+    """The issuee answers two queries of the issuer; return their owners and its reply."""
+    owners = []
+    for _ in range(2):
+        receive(setup.issuee, reopen(setup))
+        owners.append(setup.issuer.dh)
+        response = setup.issuee.dh.cues.popleft()
+        clock.advance(seconds=10)
+    return owners, response
+
+
+@pytest.mark.parametrize("used", [0, 1])
+def test_a_restarted_issuee_goes_on_with_its_stored_reply(used, fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        owners, response = answeredTwice(setup, fakeHelpingClock)
+        restart(issuee)
+        issuee.dh.approve(setup.grant.said)
+        assert list(issuee.dh.cues) == [response]  # Sent again once, unasked.
+        issuee.dh.approve(setup.grant.said)
+        assert list(issuee.dh.cues) == [response]
+        for route in issuer.hby.rtr.routes:
+            if route.resource in owners:
+                route.resource = owners[used]
+        issuer.dh = owners[used]
+        receive(issuer, response["msg"])
+        root = roots(issuer, setup)[0].qb64
+        _, event = setup.registrar.issue(setup.registries[0], acdc=setup.nodes[0], salt=root)
+        transfer(issuer, issuee, setup.registries[0], event)
+        assert issuee.dh.finish(setup.xid) is True
+        assert roots(issuee, setup)[0].qb64 == root
+        assert list(issuee.hby.ks.dhks.getTopItemIter()) == []
+
+
+def test_a_restart_does_not_reset_the_replacement_limit(fakeHelpingClock):
+    with parties() as setup:
+        issuee = setup.issuee
+        for _ in range(4):
+            stream = reopen(setup)
+            receive(issuee, stream)
+            fakeHelpingClock.advance(seconds=10)
+        root = roots(issuee, setup)[0].qb64
+        excess = reopen(setup)
+        restart(issuee)
+        receive(issuee, excess)  # Held, because the new process has no consent yet.
+        issuee.dh.approve(setup.grant.said)
+        issuee.dh.cues.clear()
+        receive(issuee, excess)
+        assert not issuee.dh.cues and roots(issuee, setup)[0].qb64 == root
+        receive(issuee, stream)
+        assert issuee.dh.cues.popleft()["kin"] == "reply"
+
+
+def test_an_abandoned_reply_is_never_made_again(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        issuee.dh.abandon(setup.xid)
+        assert list(issuee.hby.ks.dhks.getTopItemIter()) == []
+        restart(issuee)
+        with pytest.raises(ValidationError, match="round of this Grant is over"):
+            issuee.dh.approve(setup.grant.said)
+        receive(issuee, stream)
+        assert not issuee.dh.cues
+
+
 @pytest.mark.parametrize("genuine", ["unread", "proven"])
 def test_a_forged_unread_query_never_displaces_a_genuine_one(genuine, fakeHelpingClock):
     with parties(approve_issuee=False) as setup:
@@ -1163,10 +1252,9 @@ def test_a_sibling_grant_never_gets_the_round_of_the_first(stage, fakeHelpingClo
             with pytest.raises(ValidationError):
                 side.dh.approve(other.said)
         assert held(issuee) == first
-        if stage != "restarted":
-            issuee.dh.approve(setup.grant.said)
-            receive(issuee, stream)
-            assert [cue["kin"] for cue in issuee.dh.cues] == ["reply"]
+        issuee.dh.approve(setup.grant.said)
+        receive(issuee, stream)
+        assert [cue["kin"] for cue in issuee.dh.cues] == ["reply"]
 
 
 @pytest.mark.parametrize("end", ["accepted", "spurned", "expired"])
@@ -1191,6 +1279,8 @@ def test_an_ended_round_cannot_be_approved_again_after_a_restart(end, fakeHelpin
             issuee.dh.approve(setup.grant.said)
         receive(issuee, stream)
         assert not issuee.dh.cues
+        issuee.dh._dropEnded()
+        assert list(issuee.hby.ks.dhks.getTopItemIter()) == []
 
 
 def test_the_first_answer_to_a_grant_is_not_overwritten(fakeHelpingClock):

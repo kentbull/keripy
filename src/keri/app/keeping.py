@@ -228,6 +228,9 @@ class Keeper(LMDBer):
             Keys are (local AID, registry SAID). Roots are immutable through Manager
             and remain encrypted when the Keeper's authentication key changes.
 
+        .dhks (CesrSuber): encrypted private keys of unfinished IPEX DH rounds as
+            Cipher primitives. Keys are (local AID, exchange ID, registry SAID).
+
     Properties:
 
 
@@ -235,7 +238,7 @@ class Keeper(LMDBer):
     TailDirPath = "keri/ks"
     AltTailDirPath = ".keri/ks"
     TempPrefix = "keri_ks_"
-    MaxNamedDBs = 11
+    MaxNamedDBs = 12
 
     def __init__(self, headDirPath=None, perm=None, reopen=False, **kwa):
         """
@@ -310,6 +313,7 @@ class Keeper(LMDBer):
                                  subkey='pubs.',
                                  klas=PubSet,)  # public key set at pre.ridx
         self.rroots = CesrSuber(db=self, subkey='rroots.', klas=Cipher)
+        self.dhks = CesrSuber(db=self, subkey='dhks.', klas=Cipher)
         return self.opened
 
 
@@ -805,7 +809,8 @@ class Manager:
         removal with retained roots, or an invalid replacement key, is refused
         before any stored secret or active encryption state changes.
         """
-        if not aeid and next(self.ks.rroots.getTopItemIter(), None) is not None:
+        if not aeid and any(next(secrets.getTopItemIter(), None) is not None
+                            for secrets in (self.ks.rroots, self.ks.dhks)):
             raise AuthError("Cannot remove Keeper encryption while registry roots are retained")
 
         if self.aeid:  # check that last current seed matches last current .aeid
@@ -848,9 +853,10 @@ class Manager:
             for keys, signer in self.ks.pris.getTopItemIter(decrypter=self.decrypter):
                 self.ks.pris.pin(keys, signer, encrypter=self.encrypter)
 
-            for keys, cipher in self.ks.rroots.getTopItemIter():
-                root = self.decrypter.decrypt(cipher=cipher)
-                self.ks.rroots.pin(keys, self.encrypter.encrypt(prim=root))
+            for secrets in (self.ks.rroots, self.ks.dhks):
+                for keys, cipher in secrets.getTopItemIter():
+                    secret = self.decrypter.decrypt(cipher=cipher)
+                    secrets.pin(keys, self.encrypter.encrypt(prim=secret))
 
         self.ks.gbls.pin("aeid", aeid)  # set aeid in db
         self._seed = seed  # set .seed in memory
@@ -917,6 +923,25 @@ class Manager:
         if not isinstance(root, Salter) or root.code != MtrDex.Salt_128:
             raise ValidationError("Registry root must be a Salt128 primitive")
         return self.encrypter.encrypt(prim=root)
+
+    def pinDhKeys(self, aid, xid, privates):
+        """Keep the X25519 private keys of one DH round, encrypted, by registry SAID."""
+        if not (self.aeid and self.encrypter and self.decrypter):
+            raise AuthError("DH private keys require an encrypted unlocked Keeper")
+        for regid, private in privates.items():
+            seed = Signer(raw=private, transferable=False)
+            self.ks.dhks.pin((aid, xid, regid), self.encrypter.encrypt(prim=seed))
+
+    def getDhKeys(self, aid, xid):
+        """Return the private keys that ``pinDhKeys`` kept, as {registry SAID: bytes}."""
+        if not (self.aeid and self.encrypter and self.decrypter):
+            raise AuthError("DH private keys require an encrypted unlocked Keeper")
+        return {regid: self.decrypter.decrypt(cipher=cipher).raw
+                for (_, _, regid), cipher in self.ks.dhks.getTopItemIter((aid, xid, ""))}
+
+    def remDhKeys(self, aid, xid):
+        """Remove the private keys of one DH round."""
+        self.ks.dhks.trim((aid, xid, ""))
 
     @property
     def seed(self):
