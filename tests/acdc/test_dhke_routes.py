@@ -19,10 +19,10 @@ from keri.acdc.dhking import Dhke, deriveRoot, generateKeyPair
 from keri.acdc.ipexing import _normalizeNodeStream, _sign
 from keri.app import openCF, openHby
 from keri.core import (Blinder, Codens, Counter, Diger, Kevery, Kramer, Matter, MtrDex,
-                       Number, Parser, Salter, SealSource, SerderKERI, Signer, messagize)
+                       Number, Parser, Salter, SealSource, SerderACDC, SerderKERI, Signer, messagize)
 from keri.kering import Kinds, AuthError, MissingSignatureError, ValidationError
 from keri.help import helping
-from keri.peer import Exchanger
+from keri.peer import Exchanger, exchanging
 
 # The source of these vectors is named in test_agreeing.py.
 PeerKeys = json.loads((Path(__file__).parent / "fixtures" / "dhke-peer-keys.json").read_text())
@@ -1652,3 +1652,70 @@ def test_an_issuers_stored_keys_end_with_its_round(end, fakeHelpingClock):
         restart(issuer)
         with pytest.raises(ValidationError):
             issuer.dh.approve(setup.grant.said)
+
+
+def another(setup, name, *, knownSchema=True):
+    """Another Grant of the same issuer that opens an exchange of its own."""
+    issuer, issuee = setup.issuer, setup.issuee
+    registry = setup.registrar.makeRegistry(name=name, prefix=issuer.hab.pre)
+    transfer(issuer, issuee, registry, issuer.rgy.store.event(registry.regk))
+    node = acdcmap(israid=issuer.hab.pre, iseaid=issuee.hab.pre,
+                   regid=registry.regk, attribute=dict(d="", role=name))
+    schema = node.schema["$id"]
+    if not knownSchema:
+        schema = Diger(ser=name.encode()).qb64
+        node = SerderACDC(sad={**node.sad, "s": schema}, makify=True)
+    message, atc = grant(hab=issuer.hab, recp=issuee.hab.pre, message=name, origin=node,
+                         modifiers=dict(dp=[[[schema, "/", []]]]))
+    return message, message.raw + atc
+
+
+def waiting(side):
+    """The SAIDs of the Grants that this side keeps for its person, from both escrows."""
+    return ({keys[0] for keys, _ in side.hby.db.epse.getTopItemIter()}
+            | {keys[0] for keys, _ in side.hby.db.emse.getTopItemIter()})
+
+
+@pytest.mark.parametrize("knownSchema", [True, False])
+def test_one_sender_may_leave_four_grants_waiting(knownSchema, fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuee = setup.issuee
+        grants = [another(setup, f"more{number}", knownSchema=knownSchema) for number in range(5)]
+        for _, wire in grants:
+            receive(issuee, wire)
+        kept = {setup.grant.said, *(message.said for message, _ in grants[:3])}
+        assert waiting(issuee) == kept
+        assert {row.grant for _, row in issuee.hby.db.dhrd.getTopItemIter()} == kept
+        if not knownSchema:
+            assert len(list(issuee.hby.db.emse.getTopItemIter())) == 3
+            asked = [cue for cue in issuee.exc.cues if cue["kin"] == "query"]
+            assert len(asked) == 3  # Nothing is asked for a refused Grant.
+
+
+def test_an_answered_or_ended_grant_makes_room(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        grants = [another(setup, f"more{number}") for number in range(6)]
+        for _, wire in grants[:4]:
+            receive(issuee, wire)
+        assert len(waiting(issuee)) == 4
+        receive(issuee, issuer.dh.start(setup.grant.said))  # Replied, so it waits no more.
+        receive(issuee, grants[4][1])
+        assert len(waiting(issuee)) == 5
+        refusal, atc = spurn(issuee.hab, message="no", spurned=grants[0][0])
+        receive(issuee, refusal.raw + atc)
+        receive(issuee, grants[5][1])
+        assert grants[5][0].said in waiting(issuee) and grants[3][0].said not in waiting(issuee)
+
+
+def test_all_senders_together_have_a_limit(fakeHelpingClock, monkeypatch):
+    assert (exchanging.MaxWaitingGrantsPerSender, exchanging.MaxWaitingGrants) == (4, 64)
+    monkeypatch.setattr(exchanging, "MaxWaitingGrants", 2)
+    with parties(approve_issuee=False) as setup:
+        issuee = setup.issuee
+        grants = [another(setup, f"more{number}") for number in range(2)]
+        for _, wire in grants:
+            receive(issuee, wire)
+        assert waiting(issuee) == {setup.grant.said, grants[0][0].said}
+        receive(issuee, grants[0][1])  # A copy of one that waits is no newcomer.
+        assert waiting(issuee) == {setup.grant.said, grants[0][0].said}
