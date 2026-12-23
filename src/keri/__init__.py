@@ -44,5 +44,5 @@ from .recording import (RawRecord, StateEERecord, KeyStateRecord,
                         EventSourceRecord, HabitatRecord, TopicsRecord,
                         OobiQueryRecord, OobiRecord, EndpointRecord,
                         EndAuthRecord, LocationRecord, ObservedRecord,
-                        CacheTypeRecord, HeldQueryRecord, MsgCacheRecord, TxnMsgCacheRecord,
+                        CacheTypeRecord, DhkeRoundRecord, HeldQueryRecord, MsgCacheRecord, TxnMsgCacheRecord,
                         WellKnownAuthN)

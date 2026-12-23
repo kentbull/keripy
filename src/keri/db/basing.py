@@ -24,7 +24,7 @@ from ..recording import (KeyStateRecord, EventSourceRecord,
                          HabitatRecord, TopicsRecord,
                          OobiRecord, EndpointRecord,
                          LocationRecord, ObservedRecord,
-                         CacheTypeRecord, HeldQueryRecord, TxnMsgCacheRecord,
+                         CacheTypeRecord, DhkeRoundRecord, HeldQueryRecord, TxnMsgCacheRecord,
                          MsgCacheRecord, WellKnownAuthN,
                          ExchangeRegistryStateRecord)
 
@@ -780,9 +780,14 @@ class Baser(LMDBer):
             subkey 'tmsc.'
 
         .dhqs is named subDB instance of Komer (schema=HeldQueryRecord) for IPEX
-            DH queries that wait for local consent. Maps (sender AID, XID) to
-            one query. Like the pending Grant it names, it is not kept by clean.
+            DH queries that wait for local consent. Maps (local AID, XID, digest)
+            to one query. Like the pending Grant it names, it is not kept by clean.
             subkey 'dhqs.'
+
+        .dhrd is named subDB instance of Komer (schema=DhkeRoundRecord) for IPEX
+            DH rounds. Maps (local AID, XID) to the Grant that owns the round.
+            Not kept by clean either.
+            subkey 'dhrd.'
 
         .kramXDT is named subDB instance of CesrSuber (klas=Dater) for
             KRAM transaction opener datetimes. Maps XID to the opener datetime
@@ -1369,10 +1374,13 @@ class Baser(LMDBer):
         self.kramTMSC = koming.Komer(db=self, subkey='tmsc.',
                                  klas=TxnMsgCacheRecord)
 
-        # KRAM transaction opener datetime — key: XID, value: opener datetime
-        # IPEX DH queries held until local consent, one per (sender AID, XID)
+        # IPEX DH queries held until local consent, keyed (local AID, XID, digest)
         self.dhqs = koming.Komer(db=self, subkey='dhqs.', klas=HeldQueryRecord)
 
+        # IPEX DH rounds, one per (local AID, XID)
+        self.dhrd = koming.Komer(db=self, subkey='dhrd.', klas=DhkeRoundRecord)
+
+        # KRAM transaction opener datetime — key: XID, value: opener datetime
         self.kramXDT = subing.CesrSuber(db=self, subkey='xdt.', klas=coring.Dater)
 
         # KRAM partially signed multi-key message key (AID.MID) mapped to associated message (SerderKERI)

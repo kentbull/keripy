@@ -284,14 +284,14 @@ def test_reply_refusals_write_no_roots(fault, fakeHelpingClock):
 
 
 def held(side):
-    """Every query that waits for this side's consent, with its (sender, x) key."""
+    """Every query that waits for this side's consent, with its (receiver, x, digest) key."""
     return list(side.hby.db.dhqs.getTopItemIter())
 
 
 def heldBody(side):
     """The body of the only held query."""
     ((_, record),) = held(side)
-    return Dhke._heldMessage(record)[0].raw
+    return Dhke._parse(record.msg)[0].raw
 
 
 def restart(side):
@@ -447,7 +447,7 @@ def test_held_query_waits_for_approval_as_long_as_its_grant(fakeHelpingClock):
         stream = issuer.dh.start(setup.grant.said)
         receive(issuee, stream)
         first = held(issuee)
-        assert [keys for keys, _ in first] == [(issuer.hab.pre, setup.xid)]
+        assert [keys[:2] for keys, _ in first] == [(issuee.hab.pre, setup.xid)]
         fakeHelpingClock.advance(seconds=290)
         receive(issuee, stream)
         assert held(issuee) == first  # A repeat changes nothing.
@@ -554,10 +554,10 @@ def test_apply_xid_and_second_grant_cannot_replace_approval():
         assert SerderKERI(raw=original).sad["q"]["x"] == setup.xid
         alternative, atc = grant(hab=issuer.hab, recp=issuee.hab.pre,
             message="different Grant", origin=setup.nodes[0], **setup.prior)
-        for side in (issuer, issuee):
+        for side in (issuer, issuee):  # The first Grant has the round, on both sides.
             receive(side, alternative.raw + atc)
-            assert side.hby.db.epse.get((alternative.said,)) is not None
-            with pytest.raises(ValidationError, match="another Grant"):
+            assert side.hby.db.epse.get((alternative.said,)) is None
+            with pytest.raises(ValidationError, match="requires a pending Grant"):
                 side.dh.approve(alternative.said)
         receive(issuee, original)
         receive(issuer, issuee.dh.cues.popleft()["msg"])
@@ -853,7 +853,7 @@ def test_an_ended_grant_takes_its_held_query_from_the_store(fakeHelpingClock):
         receive(issuee, stream)
         fakeHelpingClock.advance(seconds=300)
         assert held(issuee)
-        issuee.dh._dropEndedQueries()
+        issuee.dh._dropEnded()
         assert held(issuee) == []
 
 
@@ -943,10 +943,9 @@ def test_an_unread_query_never_displaces_a_proven_one(fakeHelpingClock):
         old = [(issuer.hab.kever.prefixer, Number(sn=known.s), Diger(qb64=known.d),
                 issuer.hab.sign(first.raw))]
         issuer.hab.rotate(framed=False, gvrsn=V2)
-        for seconds in (1, 2):  # A later unread query takes the place of an unread one.
-            unread = redated(issuer, first, helping.nowUTC() + timedelta(milliseconds=seconds))
-            receive(issuee, unread)
-            assert heldBody(issuee) == SerderKERI(raw=unread).raw
+        unread = redated(issuer, first, helping.nowUTC() + timedelta(milliseconds=1))
+        receive(issuee, unread)
+        assert heldBody(issuee) == SerderKERI(raw=unread).raw
         receive(issuee, messagize(first, tsgs=old, gvrsn=V2))
         receive(issuee, unread)
         ((_, record),) = held(issuee)
@@ -1031,6 +1030,94 @@ def test_the_first_accepted_reply_fixes_the_round(fakeHelpingClock):
         assert issuer.dh._operations[setup.xid]["peer"] == response.sad["a"]["pk"]
 
 
+def unseenGroup(issuer, sigers, sn=99):
+    """A signature group that names a sender establishment event nobody has seen."""
+    return [(issuer.hab.kever.prefixer, Number(sn=sn), Diger(ser=b"no such event"), sigers)]
+
+
+def forgedUnread(setup, message, milliseconds=1):
+    """A query that anyone who knows ``x`` can make: new keys and a junk signature."""
+    sad = deepcopy(message.sad)
+    sad["dt"] = helping.toIso8601(helping.nowUTC() + timedelta(milliseconds=milliseconds))
+    sad["q"]["pk"] = {registry.regk: generateKeyPair()[1] for registry in setup.registries}
+    forged = SerderKERI(sad=sad, makify=True)
+    junk = setup.issuee.hab.sign(forged.raw)
+    return messagize(forged, tsgs=unseenGroup(setup.issuer, junk), gvrsn=V2)
+
+
+@pytest.mark.parametrize("genuine", ["unread", "proven"])
+def test_a_forged_unread_query_never_displaces_a_genuine_one(genuine, fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        if genuine == "unread":
+            rotation, stream = rotated(issuer, stream)
+        receive(issuee, forgedUnread(setup, SerderKERI(raw=stream)))
+        receive(issuee, stream)
+        for milliseconds in range(2, 9):
+            receive(issuee, forgedUnread(setup, SerderKERI(raw=stream), milliseconds))
+        bodies = [Dhke._parse(record.msg)[0].raw for _, record in held(issuee)]
+        assert SerderKERI(raw=stream).raw in bodies
+        assert len(bodies) == (dhking.MaxUnreadQueries if genuine == "unread" else 1)
+        if genuine == "unread":
+            receive(issuee, rotation)
+        issuee.dh.approve(setup.grant.said)
+        replies = [cue for cue in issuee.dh.cues if cue["kin"] == "reply"]
+        assert len(replies) == 1 and held(issuee) == []
+
+
+def test_a_forgery_that_came_first_yields_to_a_proven_query(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, forgedUnread(setup, SerderKERI(raw=stream)))
+        receive(issuee, stream)
+        ((_, record),) = held(issuee)
+        assert heldBody(issuee) == SerderKERI(raw=stream).raw and not record.unread
+
+
+@pytest.mark.parametrize("field", ["key", "return-route"])
+def test_an_unread_query_takes_little_room(field, fakeHelpingClock):
+    """Nobody has proven who sent it, so it may not fill the store."""
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        sad = deepcopy(SerderKERI(raw=issuer.dh.start(setup.grant.said)).sad)
+        if field == "key":
+            sad["q"]["pk"][setup.registries[0].regk] = "A" * 100000
+        else:
+            sad["rr"] = "A" * 100000
+        message = SerderKERI(sad=sad, makify=True)
+        junk = issuee.hab.sign(message.raw)
+        receive(issuee, messagize(message, tsgs=unseenGroup(issuer, junk), gvrsn=V2))
+        assert held(issuee) == [] and keyStateRequests(issuee) == []
+
+
+def test_a_query_out_of_its_grants_scope_makes_no_request_before_consent(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        sad = deepcopy(SerderKERI(raw=issuer.dh.start(setup.grant.said)).sad)
+        sad["q"]["pk"] = {Diger(ser=b"another registry").qb64: generateKeyPair()[1]}
+        message = SerderKERI(sad=sad, makify=True)
+        receive(issuee, messagize(message, gvrsn=V2,
+                                  tsgs=unseenGroup(issuer, issuee.hab.sign(message.raw))))
+        assert held(issuee) == [] and keyStateRequests(issuee) == []
+
+
+def test_forged_queries_add_no_rows_beyond_the_limit_of_each_pending_grant(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        query = SerderKERI(raw=issuer.dh.start(setup.grant.said))
+        for number in range(20):
+            receive(issuee, forgedUnread(setup, query, number + 1))
+            sad = deepcopy(query.sad)
+            sad["q"]["x"] = Diger(ser=b"%d" % number).qb64
+            receive(issuee, forgedUnread(setup, SerderKERI(sad=sad, makify=True)))
+        assert len(held(issuee)) == dhking.MaxUnreadQueries and issuee.dh._operations == {}
+        fakeHelpingClock.advance(seconds=300)
+        issuee.dh._dropEnded()
+        assert held(issuee) == []
+
+
 def test_replayed_queries_queue_one_reply_between_sends(fakeHelpingClock):
     with parties() as setup:
         issuer, issuee = setup.issuer, setup.issuee
@@ -1041,3 +1128,118 @@ def test_replayed_queries_queue_one_reply_between_sends(fakeHelpingClock):
         assert response["kin"] == "reply" and not issuee.dh.cues
         receive(issuee, stream)  # Sent once, so the next copy is answered again.
         assert list(issuee.dh.cues) == [response]
+
+
+def sibling(setup):
+    """Another Grant, with its own registry, that answers the same Apply."""
+    issuer, issuee = setup.issuer, setup.issuee
+    registry = setup.registrar.makeRegistry(name="sibling", prefix=issuer.hab.pre)
+    transfer(issuer, issuee, registry, issuer.rgy.store.event(registry.regk))
+    node = acdcmap(israid=issuer.hab.pre, iseaid=issuee.hab.pre,
+                   regid=registry.regk, attribute=dict(d="", role="sibling"))
+    message, atc = grant(hab=issuer.hab, recp=issuee.hab.pre, message="sibling",
+        origin=node, modifiers=dict(dp=[[[node.schema["$id"], "/", []]]]), **setup.prior)
+    assert message.said != setup.grant.said and message.ked["x"] == setup.xid
+    return message, message.raw + atc
+
+
+@pytest.mark.parametrize("stage", ["waiting", "replied", "restarted"])
+def test_a_sibling_grant_never_gets_the_round_of_the_first(stage, fakeHelpingClock):
+    with parties(opener="apply", approve_issuee=stage != "waiting") as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        issuee.dh.cues.clear()
+        first = held(issuee)
+        other, wire = sibling(setup)
+        for side in (issuer, issuee):
+            if stage == "restarted":
+                restart(side)
+            notes = len(side.exc.cues)
+            receive(side, wire)
+            side.exc.processEscrow()
+            assert side.hby.db.epse.get((other.said,)) is None
+            assert len(side.exc.cues) == notes and not side.dh.cues  # Its sender hears nothing.
+            with pytest.raises(ValidationError):
+                side.dh.approve(other.said)
+        assert held(issuee) == first
+        if stage != "restarted":
+            issuee.dh.approve(setup.grant.said)
+            receive(issuee, stream)
+            assert [cue["kin"] for cue in issuee.dh.cues] == ["reply"]
+
+
+@pytest.mark.parametrize("end", ["accepted", "spurned", "expired"])
+def test_an_ended_round_cannot_be_approved_again_after_a_restart(end, fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        refusal, atc = spurn(issuee.hab, message="no", spurned=setup.grant)
+        if end == "accepted":
+            receive(issuer, issuee.dh.cues[0]["msg"])
+            _, event = setup.registrar.issue(setup.registries[0], acdc=setup.nodes[0],
+                                             salt=roots(issuer, setup)[0].qb64)
+            transfer(issuer, issuee, setup.registries[0], event)
+            assert issuee.dh.finish(setup.xid) is True
+        elif end == "spurned":
+            receive(issuee, refusal.raw + atc)
+        else:
+            fakeHelpingClock.advance(seconds=300)
+        restart(issuee)
+        with pytest.raises(ValidationError):
+            issuee.dh.approve(setup.grant.said)
+        receive(issuee, stream)
+        assert not issuee.dh.cues
+
+
+def test_the_first_answer_to_a_grant_is_not_overwritten(fakeHelpingClock):
+    with parties() as setup:
+        issuee = setup.issuee
+        first, atc = spurn(issuee.hab, message="no", spurned=setup.grant)
+        receive(issuee, first.raw + atc)
+        second, atc = spurn(issuee.hab, message="no, again", spurned=setup.grant)
+        receive(issuee, second.raw + atc)
+        assert issuee.hby.db.exns.get((second.said,)) is None
+        assert issuee.hby.db.erpy.get((setup.grant.said,)).qb64 == first.said
+
+
+def test_an_issuer_takes_a_spurn_with_any_text_after_the_reply(fakeHelpingClock):
+    """keri-ts sends this text when no key it holds opens the issuer's update."""
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        receive(issuee, issuer.dh.start(setup.grant.said))
+        receive(issuer, issuee.dh.cues.popleft()["msg"])
+        refusal, atc = spurn(issuee.hab, message="dhke-unopenable", spurned=setup.grant)
+        receive(issuer, refusal.raw + atc)
+        assert issuer.hby.db.exns.get((refusal.said,)).ked["a"]["m"] == "dhke-unopenable"
+        with pytest.raises(ValidationError):
+            issuer.dh.complete(setup.xid)
+
+
+def test_a_grant_between_strangers_is_not_kept():
+    with parties(approve_issuee=False, approve_issuer=False) as setup, ExitStack() as stack:
+        hby = stack.enter_context(openHby(name="stranger", base="test", version=V2))
+        hby.makeHab(name="stranger")
+        rgy = Regery(hby=hby, name="stranger", temp=True)
+        stack.callback(rgy.close)
+        exc = Exchanger(hby=hby, handlers=[])
+        loadHandlers(hby=hby, exc=exc, notifier=SimpleNamespace(add=lambda **_: None), rgy=rgy)
+        cf = stack.enter_context(openCF(name="stranger", base="test"))
+        cf.put(setup.issuer.kvy.kramer.cf.get())
+        kvy = Kevery(db=hby.db, rvy=hby.rvy, exc=exc, kramer=Kramer(db=hby.db, cf=cf))
+        stranger = SimpleNamespace(
+            hby=hby, psr=Parser(version=V2, kvy=kvy, exc=exc, rvy=hby.rvy, rgy=rgy))
+        for side in (setup.issuer, setup.issuee):
+            receive(stranger, side.hab.replay(gvrsn=V2))
+        regk, anchor = setup.registries[0].regk, setup.issuer.hab.kever.serder
+        receive(stranger, messagize(setup.issuer.rgy.store.event(regk), gvrsn=V2,
+                                    bonds=[SealSource(s=anchor.snh, d=anchor.said)]))
+        assert rgy.store.headEvent(regk) is not None
+        nests = setup.issuee.hby.db.enst.get(keys=(setup.grant.said,))
+        wire = _sign(hab=setup.issuer.hab, serder=setup.grant,
+                     nests=[bytearray(nest.encode()) for nest in nests])
+        receive(stranger, wire)
+        assert exc.exchangeDeadline(setup.grant) is not None  # KRAM read and accepted it.
+        assert hby.db.epse.get((setup.grant.said,)) is None and not exc.cues
+        assert list(hby.db.dhrd.getTopItemIter()) == []

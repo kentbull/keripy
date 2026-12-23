@@ -2205,7 +2205,7 @@ class IpexHandler:
         attrs = serder.ked["a"]
         if serder.ked["r"] == "/ipex/spurn":
             # The round is over, so a DH query held for it is of no use.
-            self.hby.db.dhqs.rem(keys=(serder.ked["ri"], serder.ked["x"]))
+            self.hby.db.dhqs.trim(keys=(serder.pre, serder.ked["x"], ""))
         self.notifier.add(attrs=dict(
             r=f"/{serder.ilk}{serder.ked['r']}",
             d=serder.said,
