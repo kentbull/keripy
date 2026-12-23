@@ -363,8 +363,9 @@ class Parser:
             ims (bytearray): incoming message stream. May contain one or more
                 sets each of a serialized message with attached cryptographic
                 material such as signatures or receipts.
-            framed (bool): True means ims contains only one frame of msg plus
-                counted attachments instead of stream with multiple messages
+            framed (bool): has no effect here. All of ims is in hand, so a short
+                msg fails instead of waiting for bytes that cannot arrive.
+                Use .parsator for a live stream.
             piped (bool):  True means use pipeline processor to process
                 ims msgs when stream incpyludes pipelineable count codes.
             kvy (Kevery): route KERI KEL message types to this instance
@@ -388,7 +389,7 @@ class Parser:
         local = True if local else False
 
         parsator = self.allParsator(ims=ims,
-                                    framed=framed,
+                                    framed=True,  # no more bytes can arrive
                                     piped=piped,
                                     kvy=kvy,
                                     tvy=tvy,
@@ -421,8 +422,9 @@ class Parser:
             ims (bytearray): serialized incoming message stream.
                     May contain one or more sets each of a serialized message with
                     attached cryptographic material such as signatures or receipts.
-                framed (bool) True means ims contains only one frame of msg plus
-                    counted attachments instead of stream with multiple messages
+                framed (bool): has no effect here. All of ims is in hand, so a short
+                    msg fails instead of waiting for bytes that cannot arrive.
+                    Use .parsator for a live stream.
             piped (bool): True means use pipeline processor to process
                 ims msgs when stream includes pipelineable count codes.
             kvy (Kevery): route KERI KEL message types to this instance
@@ -446,7 +448,7 @@ class Parser:
         local = True if local else False
 
         parsator = self.onceParsator(ims=ims,
-                                     framed=framed,
+                                     framed=True,  # no more bytes can arrive
                                      piped=piped,
                                      kvy=kvy,
                                      tvy=tvy,
@@ -527,16 +529,13 @@ class Parser:
         ims is consumed in place only when it is a bytearray. Any other type
         is copied first, so resuming requires passing a bytearray.
 
-        With framed False a short msg waits for more bytes by looping, which
-        for a stream already in hand never ends. Keep the default framed=True
-        for such a stream.
-
         Parameters:
             ims (bytearray): serialized incoming message stream.
                 May contain one or more sets each of a serialized message with
                 attached cryptographic material such as signatures or receipts.
-            framed (bool) True means ims contains only one frame of msg plus
-                counted attachments instead of stream with multiple messages
+            framed (bool): has no effect here. All of ims is in hand, so a short
+                msg fails instead of waiting for bytes that cannot arrive.
+                Use .parsator for a live stream.
             piped (bool): True means use pipeline processor to process
                 ims msgs when stream includes pipelineable count codes.
             kvy (Kevery): route KERI KEL message types to this instance
@@ -559,7 +558,6 @@ class Parser:
         else:
             ims = self.ims  # use instance attribute by default
 
-        framed = framed if framed is not None else self.framed
         piped = piped if piped is not None else self.piped
         kvy = kvy if kvy is not None else self.kvy
         tvy = tvy if tvy is not None else self.tvy
@@ -570,7 +568,7 @@ class Parser:
         local = True if local else False
 
         parsator = self._extractMsg(ims=ims,
-                                    framed=framed,
+                                    framed=True,  # no more bytes can arrive
                                     piped=piped,
                                     local=local,
                                     version=version,
@@ -986,7 +984,7 @@ class Parser:
                         ctr = yield from self._extractor(ims=eims,
                                                         klas=Counter,
                                                         cold=cold,
-                                                        abort=framed,
+                                                        abort=True,  # whole group in eims
                                                         strip=False)
 
                         if ctr.code == self.codes.KERIACDCGenusVersion:
@@ -1384,6 +1382,7 @@ class Parser:
                     eims = ims[:eags]  # copy out substream enclosed attachments
                     del ims[:eags]  # strip off from ims consume contents from ims
                     ims = eims  # now just process substream as one counted frame
+                    framed = True  # whole group already in ims so never wait inside it
                     enclosed = True
 
                     if piped:

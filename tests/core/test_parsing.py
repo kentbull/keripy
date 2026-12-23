@@ -21,6 +21,7 @@ from keri.core import (Counter, Diger, GenDex, Codens, Seqner, Dater, Texter, Pa
                        Salter, Parser, Kever, Kevery, incept, rotate, interact,
                        exchept, exchange, messagize, SerderKERI)
 
+from keri.acdc import acdcmap
 from keri.db import openDB
 
 
@@ -5565,3 +5566,157 @@ def test_batch_parsator_ends_at_message_boundary():
     with pytest.raises(StopIteration) as info:  # a bad message is logged, not raised
         next(Parser(version=Vrsn_2_0).batchParsator(ims=bytearray(b"-ZZZbad"), framed=True))
     assert info.value.value == (False, None)
+
+
+MAX_WAITS = 50  # far more than any stream below needs
+
+
+def boundWaits(parsator):
+    """Relay parsator but fail the test when it keeps waiting, so a parser that
+    waits for bytes that cannot arrive fails instead of hanging the suite."""
+    for _ in range(MAX_WAITS):
+        try:
+            next(parsator)
+        except StopIteration as ex:
+            return ex.value
+        yield
+    pytest.fail(f"parser still waiting after {MAX_WAITS} steps")
+
+
+class BoundedParser(Parser):
+    """Parser whose three run-to-completion methods cannot hang a test."""
+
+    def allParsator(self, **kwa):
+        return boundWaits(super().allParsator(**kwa))
+
+    def onceParsator(self, **kwa):
+        return boundWaits(super().onceParsator(**kwa))
+
+    def _extractMsg(self, **kwa):
+        return boundWaits(super()._extractMsg(**kwa))
+
+
+def enclose(code, qb64):
+    """Enclose qb64 in a v2 count group whose size is right."""
+    return bytes(Counter.enclose(qb64=bytes(qb64), code=code, version=Vrsn_2_0))
+
+
+def oversize(code, qb64, extra=10):
+    """Enclose qb64 in a v2 count group that declares extra missing quadlets."""
+    count = len(qb64) // 4 + extra
+    return bytes(Counter(code, count=count, version=Vrsn_2_0).qb64b) + bytes(qb64)
+
+
+def boundedFixture():
+    """Returns (grant, body, good): an IPEX Grant body, its disclosed ACDC as a
+    bare NonNativeBodyGroup, and a complete signed message to follow them."""
+    signer = Salter(raw=b"ABCDEFGH01234567").signers(count=1, path='psr', temp=True)[0]
+    serder = incept(keys=[signer.verfer.qb64], **V2_KWA)
+    good = bytes(messagize(serder, sigers=[signer.sign(serder.raw, index=0)]))
+    acdc = acdcmap(israid=serder.pre, attribute=dict(d="", LEI="254900OPPU84GM83MG36"),
+                   iseaid=serder.pre, kind=Kinds.json)
+    grant = exchange(sender=serder.pre, route="/ipex/grant",
+                     attributes=dict(m="hi"), **V2_KWA)
+    return grant, enclose(Codens.NonNativeBodyGroup, Texter(raw=acdc.raw).qb64b), good
+
+
+EMPTY_SIGS = bytes(Counter(Codens.ControllerIdxSigs, count=0, version=Vrsn_2_0).qb64b)
+
+
+@pytest.mark.parametrize("framed", [False, True])
+@pytest.mark.parametrize("before,nests", [(b"", 1), (b"", 2), (EMPTY_SIGS, 1)])
+def test_attachment_group_may_end_with_bare_nested_body(framed, before, nests):
+    """A nested body that ends its attachment group has no attachments. Its
+    group is already whole, so it must not wait for more of the stream."""
+    grant, body, good = boundedFixture()
+    ims = bytearray(grant.raw + enclose(Codens.AttachmentGroup, before + body * nests) + good)
+
+    first, second = BoundedParser().parse(ims=ims, framed=framed, processive=False)
+    assert not ims
+    assert first.serder.raw == grant.raw
+    assert len(first.nests) == nests
+    assert all(not nest.sigers for nest in first.nests)
+    assert second.serder.ilk == "icp" and len(second.sigers) == 1
+
+
+@pytest.mark.parametrize("shape", [
+    "bare nested body",
+    "oversize nested body",
+    "oversize nested message",
+    "oversize nested attachments",
+    "empty generic group",
+    "generic group ending inside a counter",
+])
+def test_live_stream_passes_group_that_cannot_complete(shape):
+    """A group whose declared bytes have all arrived is never waited on again.
+    A live stream finishes or drops it and goes on to the message behind it."""
+    grant, body, good = boundedFixture()
+    attach = lambda qb64: grant.raw + enclose(Codens.AttachmentGroup, qb64)
+    group = {
+        "bare nested body": attach(body),
+        "oversize nested body": attach(oversize(Codens.NonNativeBodyGroup, body[4:])),
+        "oversize nested message": attach(oversize(Codens.BodyWithAttachmentGroup, body)),
+        "oversize nested attachments": attach(oversize(Codens.AttachmentGroup, EMPTY_SIGS)),
+        "empty generic group": enclose(Codens.GenericGroup, b""),
+        "generic group ending inside a counter": enclose(Codens.GenericGroup, b"--AA"),
+    }[shape]
+    ims = bytearray(group + good)
+
+    results = BoundedParser().allParsator(ims=ims, framed=False, processive=False)
+    while True:
+        try:
+            next(results)
+        except StopIteration as ex:
+            parsed = ex.value
+            break
+    assert not ims
+    assert parsed[-1].serder.ilk == "icp" and len(parsed[-1].sigers) == 1
+
+
+@pytest.mark.parametrize("shape", [
+    "body",
+    "bare body group",
+    "message then bare body group",
+    "truncated body",
+    "truncated counter",
+    "oversize message group",
+    "oversize generic group",
+    "oversize attachment group",
+    "oversize empty attachment group",
+    "oversize signature group",
+])
+def test_stream_in_hand_never_waits(shape):
+    """parse, parseOne and parseOneBare are given every byte there will be, so
+    they finish or fail, even when told that the stream is not framed."""
+    grant, body, _ = boundedFixture()
+    stream = {
+        "body": grant.raw,
+        "bare body group": body,
+        "message then bare body group": grant.raw + body,
+        "truncated body": grant.raw[:50],
+        "truncated counter": b"-A",
+        "oversize message group": oversize(Codens.BodyWithAttachmentGroup, body),
+        "oversize generic group": oversize(Codens.GenericGroup, body),
+        "oversize attachment group": grant.raw + oversize(Codens.AttachmentGroup, body),
+        "oversize empty attachment group": grant.raw + oversize(Codens.AttachmentGroup, b""),
+        "oversize signature group": grant.raw + oversize(Codens.ControllerIdxSigs, b""),
+    }[shape]
+
+    def outcomes(framed):
+        """What each method makes of the stream: message SAIDs or the error."""
+        parser = BoundedParser()
+        ims = bytearray(stream)
+        parsed = parser.parse(ims=ims, framed=framed, processive=False)
+        assert not ims
+        yield [exts.serder.said for exts in parsed or []]
+
+        one = parser.parseOne(ims=bytearray(stream), framed=framed, processive=False)
+        yield one and one.serder.said
+
+        try:
+            yield parser.parseOneBare(ims=bytearray(stream), framed=framed,
+                                      processive=False).serder.said
+        except ExtractionError as ex:
+            yield type(ex)
+
+    assert list(outcomes(framed=False)) == list(outcomes(framed=True))
