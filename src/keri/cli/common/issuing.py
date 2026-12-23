@@ -154,7 +154,7 @@ class IpexV2Issuance(doing.DoDoer):
                 raise ConfigurationError('proposal and consent lifetime options require a group Grant')
             ipexing.loadHandlers(self.hby, self.exc, notifier, rgy=self.rgy)
             self.dh = Dhke(self.hab, self.exc)
-            self.hby.rtr.addRoute(Dhke.Route, self.dh)
+            self.hby.rtr.addRoute(Dhke.Route, self.dh, attachments=True)
             kvy = Kevery(db=self.hby.db, rvy=self.hby.rvy, exc=self.exc, qvy=self.dh,
                          lax=True, local=False, direct=False,
                          kramer=Kramer(db=self.hby.db, cf=self.hby.cf))

@@ -1685,9 +1685,10 @@ class BaseHab:
             serder (Serder): instance of msg.
             last (bool): Affects which signature group code messagize will use
                 the seal type provided here. True means provide SealLast so
-                messagize uses TransLastIdxSigGroups. Query messages should
-                always use SealLast. False means provide SealEvent so messagize
-                uses TransIdxSigGroups.
+                messagize uses TransLastIdxSigGroups. Evidence queries
+                (logs, ksn, mbx, tels, tsn) use SealLast; the auxiliary IPEX
+                queries (/ipex/dhke, /ipex/unblind) do not. False means
+                provide SealEvent so messagize uses TransIdxSigGroups.
             framed (bool): True means may assume each message plus its
                 attachments is isolated as frame when parsing so do not need
                 attachment group when messagizing. False means may not assume

@@ -7,7 +7,6 @@ primitives. Ephemeral private keys belong to that live operation, not Keeper.
 
 import hashlib
 from copy import deepcopy
-from datetime import timedelta
 import struct
 
 import pysodium
@@ -89,8 +88,9 @@ class Dhke:
     """DH for explicitly approved pending Grants, with one custodian per party.
 
     The caller injects this instance as Kevery.qvy and registers it at
-    /ipex/dhke on Revery's existing router. ``cues`` carries immutable signed
-    bytes as {kin: 'query'|'reply'|'sign', dest: aid, msg: bytes}; 'sign' asks
+    /ipex/dhke on Revery's existing router with ``attachments=True``.
+    ``cues`` carries immutable signed bytes as
+    {kin: 'query'|'reply'|'sign', dest: aid, msg: bytes}; 'sign' asks
     local members to review a proposal. A group custodian's retention also
     cues {kin: 'replicate', gid: aid, registries: [said]} so the application
     sends each root to every other current member (salting.RegistryRoot).
@@ -182,6 +182,14 @@ class Dhke:
                 self.processQuery(waiting[2], **waiting[3])
         return xid
 
+    @staticmethod
+    def _refuseEvidence(attachments):
+        """Refuse attached events and openings: a DH message carries keys only."""
+        from ..kering import ValidationError
+        ordinary = ("sigers", "lsgs", "tsgs", "cigars", "source", "local")
+        if any(value for key, value in attachments.items() if key not in ordinary):
+            raise ValidationError("DH messages do not accept attached evidence")
+
     def _custody(self, op, *, lead=False):
         """Recheck frozen election evidence and current membership without reelecting."""
         from ..core.eventing import verifySigs
@@ -268,7 +276,7 @@ class Dhke:
                 op["private"][registry], op["public"][registry] = generateKeyPair()
             message = query(pre=self.hab.pre, route=self.Route, replyRoute=self.Route,
                             query=dict(x=xid, pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
-            signed = bytes(self.hab.endorse(message, last=True, gvrsn=Vrsn_2_0))
+            signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
             if self.group:
                 op['proposal'], op['contribution'] = message.raw, signed
             else:
@@ -300,7 +308,7 @@ class Dhke:
             raise ValidationError("DH operation has already completed")
         message = query(pre=self.hab.pre, route=self.Route, replyRoute=self.Route,
                         query=dict(x=xid, pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
-        op["query"] = bytes(self.hab.endorse(message, last=True, gvrsn=Vrsn_2_0))
+        op["query"] = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
         return op["query"]
 
     def _preflight(self, serder, field, role, *, own=False):
@@ -322,6 +330,11 @@ class Dhke:
             raise ValidationError("DH registry scope differs from the selected Grant")
         for public in data["pk"].values():
             decodePublicKey(public)
+        if len(set(data["pk"].values())) != len(data["pk"]):
+            raise ValidationError("each registry requires a distinct DH public key")
+        queried = (op["peer"] if own else op["public"]) if field == "a" else None
+        if any(public == (queried or {}).get(registry) for registry, public in data["pk"].items()):
+            raise ValidationError("DH reply must use the Issuee's public keys")
         if not own and op["peer"] is not None and op["peer"] != data["pk"]:
             raise ValidationError("conflicting DH public keys")
         self._roots(op)
@@ -342,7 +355,7 @@ class Dhke:
         ims = bytearray(proposal)
         parsed = Parser(version=Vrsn_2_0).parseOne(ims=ims, processive=False)
         if ims or parsed is None or any(value for key, value in vars(parsed).items()
-                                       if key not in ('serder', 'sigers', 'tsgs', 'lsgs')):
+                                       if key not in ('serder', 'tsgs')):
             raise ValidationError("DH proposal must be one signed query or reply")
         message = parsed.serder
         if message.ilk not in (Ilks.qry, Ilks.rpy):
@@ -357,17 +370,14 @@ class Dhke:
         if op['proposal'] is not None and op['proposal'] != message.raw:
             raise ValidationError("DH proposal body is already frozen")
         kever = self.hab.kever
-        signatures = list(parsed.sigers)
-        signatures.extend(siger for pre, sigers in parsed.lsgs if pre.qb64 == self.hab.pre
-                          for siger in sigers)
-        signatures.extend(siger for pre, number, diger, sigers in parsed.tsgs
-                          if pre.qb64 == self.hab.pre and number.sn == kever.lastEst.s
-                          and diger.qb64 == kever.lastEst.d for siger in sigers)
+        signatures = [siger for pre, number, diger, sigers in parsed.tsgs
+                      if pre.qb64 == self.hab.pre and number.sn == kever.lastEst.s
+                      and diger.qb64 == kever.lastEst.d for siger in sigers]
         _, indices = verifySigs(message.raw, signatures, kever.verfers)
         contribution = self.hab.db.kevers[op['custodian']].fetchLatestContribTo(verfers=kever.verfers)
         if contribution is None or contribution[1] not in indices:
             raise ValidationError("DH proposal lacks the frozen custodian's signature")
-        signed = bytes(self.hab.endorse(message, last=query, gvrsn=Vrsn_2_0))
+        signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
         op['proposal'], op['public'], op['contribution'] = message.raw, dict(public), signed
         return signed
 
@@ -403,16 +413,10 @@ class Dhke:
         xid = data["x"]
         if xid in self._operations or serder.pre == self.hab.pre:
             return False
-        now, db = helping.nowUTC(), self.hab.db
+        now = helping.nowUTC()
         self._queries = {x: item for x, item in self._queries.items() if now < item[1]}
-        # Normal KRAM dispatch delivered the full verified query. MSGC supplies
-        # timing only; cache presence alone is not proof of authentication.
-        cache = db.kramMSGC.get((serder.pre, serder.said))
-        if cache is None:
-            raise ValidationError("waiting DH query requires KRAM admission")
-        expiry = helping.fromIso8601(cache.mdt) + timedelta(milliseconds=cache.d + cache.ml)
         matches = []
-        for (_, _, said), _ in db.kramTMSC.getTopItemIter(keys=(serder.pre, xid)):
+        for (_, _, said), _ in self.hab.db.kramTMSC.getTopItemIter(keys=(serder.pre, xid)):
             context = self.exc.pendingGrant(said, xid=xid, sender=serder.pre, recipient=self.hab.pre)
             if context is not None and set(context[1]) == set(data["pk"]):
                 matches.append(context[0])
@@ -421,9 +425,9 @@ class Dhke:
         grant = matches[0]
         for public in data["pk"].values():
             decodePublicKey(public)
-        expiry = min(expiry, self.exc.exchangeDeadline(grant))
-        if now >= expiry:
-            raise ValidationError("waiting DH query has expired")
+        if len(set(data["pk"].values())) != len(data["pk"]):
+            raise ValidationError("each registry requires a distinct DH public key")
+        expiry = self.exc.exchangeDeadline(grant)  # pendingGrant checked it is ahead
         previous = self._queries.get(xid)
         if previous is not None:
             if previous[0] != grant.said or previous[2].raw != serder.raw:
@@ -432,29 +436,24 @@ class Dhke:
         self._queries[xid] = (grant.said, expiry, serder, deepcopy(attachments))
         return True
 
-    def processQuery(self, serder, *, lsgs=None, tsgs=None, sigers=None, cigars=None, **kwa):
+    def processQuery(self, serder, *, tsgs=None, cigars=None, **kwa):
         """Authenticate the issuer independently of optional KRAM acceptance."""
         from ..core import messagize, reply
-        from ..kering import Ilks, Kinds, MissingSignatureError, ValidationError, Vrsn_2_0
-        from ..peer.exchanging import verifyQueryAttachments
+        from ..kering import Ilks, Kinds, ValidationError, Vrsn_2_0
+        from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.qry or serder.ked.get("rr") != self.Route:
             raise ValidationError("invalid DH query or return route")
-        if not verifyQueryAttachments(self.exc.hby, serder, lsgs=lsgs,
-                                       tsgs=tsgs, sigers=sigers, cigars=cigars):
-            raise MissingSignatureError("DH query lacks the issuer signature threshold")
-        if self._deferQuery(serder, dict(lsgs=lsgs, tsgs=tsgs, sigers=sigers, cigars=cigars)):
+        self._refuseEvidence(kwa)
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
+        if self._deferQuery(serder, dict(tsgs=tsgs, cigars=cigars)):
             return
         own = self.group and serder.pre == self.hab.pre
         op, peer = self._preflight(serder, "q", 'issuer' if own else 'issuee', own=own)
         if own and op['proposal'] != serder.raw:
             raise ValidationError("own DH query lacks exact local proposal approval")
         if own:
-            groups = [group for group in tsgs or [] if group[0].qb64 == self.hab.pre]
-            lasts = [group for group in lsgs or [] if group[0].qb64 == self.hab.pre]
             if op['query'] is None:
-                op['query'] = bytes(messagize(serder, tsgs=groups,
-                    lsgs=lasts if not groups else None,
-                    sigers=sigers if not groups and not lasts else None, gvrsn=Vrsn_2_0))
+                op['query'] = bytes(messagize(serder, tsgs=tsgs, gvrsn=Vrsn_2_0))
             if self._custody(op):
                 self.cues.append(dict(kin='query', dest=op['issuee'], msg=op['query']))
             return
@@ -472,21 +471,24 @@ class Dhke:
                 signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
                 if self.group:
                     op['proposal'], op['contribution'], op['peer'] = message.raw, signed, dict(peer)
+                    self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
                 else:
                     self._retain(op, peer, roots)
                     op["reply"] = signed
             if self.group:
-                self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=op['contribution']))
-                return
+                return  # A repeated query must not propose the same reply again.
         self.cues.append(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
 
-    def processReply(self, *, serder, diger, route, cigars=None, tsgs=None):
+    def processReply(self, *, serder, diger, route, cigars=None, tsgs=None, attachments):
         """Verify the issuee reply through Revery before deriving or retaining."""
         from ..core import messagize
         from ..db import fetchTsgs
         from ..kering import Ilks, ValidationError, Vrsn_2_0
+        from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.rpy or route != self.Route:
             raise ValidationError("invalid DH reply")
+        self._refuseEvidence(attachments)
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
         own = self.group and serder.pre == self.hab.pre
         op, peer = self._preflight(serder, "a", 'issuee' if own else 'issuer', own=own)
         if own and (op['proposal'] != serder.raw or op['peer'] is None):

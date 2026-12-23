@@ -1554,7 +1554,7 @@ def verifyAttachments(hby, serder, *, tsgs=None, cigars=None,
 
 
 def verifyQueryAttachments(hby, serder, *, lsgs=None, tsgs=None, sigers=None, cigars=None):
-    """Verify an auxiliary query author's complete ordinary signature threshold.
+    """Verify an evidence query author's complete ordinary signature threshold.
 
     Prefer establishment-bound groups, including a complete KRAM aggregate.
     Otherwise resolve last-signature groups against accepted current keys.
@@ -1573,6 +1573,43 @@ def verifyQueryAttachments(hby, serder, *, lsgs=None, tsgs=None, sigers=None, ci
     valid, cigars, _, _, missing = verifyAttachments(hby, serder, tsgs=groups,
         cigars=[c for c in cigars or [] if c.verfer.qb64 == serder.pre])
     return not missing and bool(valid or cigars)
+
+
+def authenticateAuxiliary(hby, serder, *, tsgs=None, cigars=None):
+    """Require an auxiliary message's complete signatures in one delivery.
+
+    Every group must be the sender's own, name the establishment event whose
+    keys signed, and by itself meet that event's threshold. Groups that only
+    together meet it are refused, as is the last-establishment form, which
+    names no event. This grants no route-specific authority.
+
+    Parameters:
+        hby (Habery): database environment with the sender's key state
+        serder (SerderKERI): auxiliary query or reply
+        tsgs (list): transferable signature groups with establishment references
+        cigars (list): non-transferable signatures
+
+    Raises:
+        MissingSignatureError: a signature is absent, foreign or invalid.
+        MissingSenderKeyStateError: a named sender event is not here yet.
+    """
+    if not (tsgs or cigars):
+        raise MissingSignatureError(
+            f"auxiliary message {serder.said} has no signature that names its "
+            f"sender's establishment event")
+    signers = [group[0].qb64 for group in tsgs or []]
+    signers.extend(cigar.verfer.qb64 for cigar in cigars or [])
+    if any(signer != serder.pre for signer in signers):
+        raise MissingSignatureError(
+            f"auxiliary message {serder.said} has a foreign signature")
+
+    _, _, _, invalid, missing = verifyAttachments(hby, serder, tsgs=tsgs, cigars=cigars)
+    if invalid:
+        raise MissingSignatureError(
+            f"auxiliary message {serder.said} lacks its sender's signature threshold")
+    if missing:
+        raise MissingSenderKeyStateError(
+            f"Sender KEL unavailable for {serder.pre} at sn={missing[0][1].sn}")
 
 
 def verify(hby, serder):

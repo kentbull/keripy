@@ -157,7 +157,7 @@ class IpexV2Presentation(IpexV2Issuance):
             if stream:
                 raise ConfigurationError('expected one v2 IPEX Unblind stream')
             raw = messagize(parsed.serder, sigers=parsed.sigers or None,
-                tsgs=parsed.tsgs or None, lsgs=parsed.lsgs or None, cigars=parsed.cigars or None,
+                tsgs=parsed.tsgs or None, cigars=parsed.cigars or None,
                 bonds=[*(BlindState(*data) for data in parsed.bsqs),
                        *(BoundState(*data) for data in parsed.bsss)] or None,
                 nests=[serializeParsedSubstream(nest) for nest in parsed.nests] or None,

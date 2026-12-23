@@ -548,7 +548,7 @@ def group_issuer_issue(tmp_path, live_parties):
             for _, packet in hby.db.exns.getTopItemIter():
                 if packet.route == '/multisig/qry':
                     child = loadParsedNestedSubstreams(hby, packet.said)[0]
-                    queries.append((child.serder.raw, {sig.index for pre, sigers in child.lsgs
+                    queries.append((child.serder.raw, {sig.index for pre, _, _, sigers in child.tsgs
                                                        if pre.qb64 == lead['pre'] for sig in sigers}))
         finally:
             rgy.close()
