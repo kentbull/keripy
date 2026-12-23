@@ -137,7 +137,7 @@ class Dhke:
     (``Baser.dhqs``), which Grant has the round of an exchange together with the
     one reply this side made (``Baser.dhrd``), and an individual issuee's private
     keys, encrypted in the Keeper. Such an issuee goes on after a restart with
-    the same reply. Every other unfinished operation is process-local.
+    the same reply, and signs its body again if it rotated meanwhile. Every other unfinished operation is process-local.
 
     A local group explicitly names its already elected coordinator event and
     custodian. Only that member generates/derives keys; other members contribute
@@ -199,8 +199,10 @@ class Dhke:
         op = dict(grant=grant, raw=message.raw, bodies=bodies, x=xid, issuer=issuer, issuee=issuee,
                   registries=None, private={}, public={}, peer=None,
                   query=None, reply=None, proposal=None, contribution=None,
-                  # Our outstanding query: the event whose keys signed it, and its next copy.
-                  signedAt=None, resendAt=None, resendGap=None,
+                  # The event whose keys signed our query or reply.
+                  signedAt=None,
+                  # When the next copy of our outstanding query is due.
+                  resendAt=None, resendGap=None,
                   # The peer's accepted queries, oldest first, and for each its
                   # candidate roots by suite. The issuer has one such entry.
                   queries=[], replacements=0, candidates=[],
@@ -236,7 +238,7 @@ class Dhke:
             self._roots(op)
         self._operations[xid] = op
         if op["reply"] is not None:
-            self._cueOnce(dict(kin="reply", dest=issuer, msg=op["reply"]))
+            self._cueReply(op)
         for keys, record in self._held(xid):
             if not record.unread:
                 op["replacements"] += record.replacements
@@ -274,6 +276,7 @@ class Dhke:
             raise ValidationError("the DH round of this Grant is over")
         op["private"] = private
         op["reply"] = stored.reply.encode()
+        op["signedAt"] = self._signedAt(stored.reply)
         op["public"] = dict(SerderKERI(raw=op["reply"]).ked["a"]["pk"])
         op["replacements"] = stored.replacements
         for stream in stored.queries:
@@ -440,28 +443,44 @@ class Dhke:
         for op in self._operations.values():
             if op["resendAt"] is None:
                 continue
-            rotated = not self.group and op["signedAt"] != self.hab.kever.lastEst.d
+            rotated = self._rotatedSince(op)
             due = rotated or helping.nowUTC() >= op["resendAt"]
             if not due or not self._awaitsReply(op):
                 continue
             if rotated:
-                self._resign(op)
+                op["query"] = self._resign(op, op["query"], op["issuee"])
                 self._scheduleResend(op, FirstResendGap)
             else:
                 self._scheduleResend(op, min(2 * op["resendGap"], MaxResendGap))
             self._cueOnce(dict(kin="query", dest=op["issuee"], msg=op["query"]))
 
-    def _resign(self, op):
-        """Sign the same query body, with the same date, under our rotated keys.
+    def _signedAt(self, stream):
+        """Return the SAID of the establishment event whose keys signed our stored message."""
+        _, attachments = self._parse(stream)
+        ((_, _, diger, _),) = attachments["tsgs"]
+        return diger.qb64
+
+    def _rotatedSince(self, op):
+        """Report whether an individual rotated since it signed its message of this round."""
+        return not self.group and op["signedAt"] != self.hab.kever.lastEst.d
+
+    def _resign(self, op, signed, dest):
+        """Sign the same body, with the same date, under our rotated keys.
 
         The peer refuses signatures by superseded keys. It must see the rotation
         before the new signatures, so our KEL is cued first.
         """
-        message = SerderKERI(raw=op["query"])
-        op["query"] = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
+        message = SerderKERI(raw=signed)
         op["signedAt"] = self.hab.kever.lastEst.d
-        self.cues.append(dict(kin="kel", dest=op["issuee"],
-                              msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
+        self._cueOnce(dict(kin="kel", dest=dest, msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
+        return bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
+
+    def _cueReply(self, op):
+        """Cue our one reply for the issuer, signed again first if we rotated since."""
+        if self._rotatedSince(op):
+            op["reply"] = self._resign(op, op["reply"], op["issuer"])
+            self._saveRound(op)
+        self._cueOnce(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
 
     def resendDo(self, tymth=None, tock=0.0, **kwa):
         """Doifiable generator that runs ``resend`` and ``readHeld`` on every pass."""
@@ -870,12 +889,12 @@ class Dhke:
                 op['proposal'], op['contribution'] = message.raw, signed
                 self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
                 return
-            op["reply"] = signed
+            op["reply"], op["signedAt"] = signed, self.hab.kever.lastEst.d
             self._saveRound(op)
             self._retain(op, self._likeliest(op))
         # Every copy of the query gets the one stored reply: the issuer may lack it.
         # Copies that arrive before it is sent share it.
-        self._cueOnce(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
+        self._cueReply(op)
 
     def _acceptQuery(self, op, serder, peer):
         """Take the peer's first query, or one that replaces the accepted query.

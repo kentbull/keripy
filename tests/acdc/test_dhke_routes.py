@@ -1557,3 +1557,37 @@ def test_a_rotated_issuer_whose_events_were_lost_still_gets_the_reply(fakeHelpin
         receive(issuee, rotation)
         receive(issuee, wire)
         assert list(issuee.dh.cues) == [response]
+
+
+@pytest.mark.parametrize("known", ["rotation-first", "from-the-issuee"])
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_holder_that_rotated_after_a_lost_reply_signs_it_again(restarted, known, fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        lost = issuee.dh.cues.popleft()["msg"]
+        rotation = issuee.hab.rotate(framed=False, gvrsn=V2)
+        if known == "rotation-first":
+            receive(issuer, rotation)
+            receive(issuer, lost)
+            assert roots(issuer, setup) == [None]  # Old keys prove nothing now.
+        if restarted:
+            restart(issuee)
+            issuee.dh.approve(setup.grant.said)
+        else:
+            receive(issuee, stream)
+        kel, again = issuee.dh.cues
+        assert (kel["kin"], again["kin"]) == ("kel", "reply")
+        assert kel["dest"] == again["dest"] == issuer.hab.pre
+        assert SerderKERI(raw=again["msg"]).raw == SerderKERI(raw=lost).raw != again["msg"]
+        issuee.dh.cues.clear()
+        receive(issuee, stream)  # Signed once under the new keys, not at each copy.
+        assert list(issuee.dh.cues) == [again]
+        restart(issuee)
+        issuee.dh.approve(setup.grant.said)
+        assert list(issuee.dh.cues) == [again]
+        receive(issuer, kel["msg"])
+        receive(issuer, again["msg"])
+        issue(setup, roots(issuer, setup))
+        assert issuee.dh.finish(setup.xid) is True and issuer.dh.finish(setup.xid) is True
