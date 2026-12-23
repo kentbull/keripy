@@ -6,6 +6,8 @@ tests.core.test_serdering module
 from base64 import urlsafe_b64encode as encodeB64
 from base64 import urlsafe_b64decode as decodeB64
 
+import json
+
 import pytest
 from  ordered_set import OrderedSet as oset
 
@@ -14,7 +16,7 @@ from keri.kering import (Protocols, Vrsn_1_0, Vrsn_2_0, Kinds, Ilks,
                          InvalidValueError, ValidationError, ShortageError,
                          DeserializeError, FieldError, ExtraFieldError,
                          MissingFieldError, AlternateFieldError,
-                         SerializeError, VersionError)
+                         SerializeError, VersionError, versify)
 
 from keri.help import b64ToInt
 
@@ -26,6 +28,7 @@ from keri.core import (Salter, Diger, Number, Prefixer, FieldDom, Counter,
 
 from keri.app import openHby
 from keri.acdc import acdcmap
+from keri.acdc.messaging import sectattr
 
 
 
@@ -4640,6 +4643,106 @@ def test_cesr_native_dumps_hby():
         }
 
     """End Test"""
+
+# What WebOfTrust KERIpy (81712fba) acdcmap and acdcagg send for sections whose
+# SAIDs are given as "".
+EmptySaidsMap = (
+    b'{"v":"ACDCCAACAAJSONAAHH.","t":"acm","d":"EL2g3DuXkFmncDkEO4Vi0TKRPE59qEA4p1RdTqDtlmom",'
+    b'"i":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B","rd":"EK4n2AvC4its8s1iggS9nazb-KAhoSn'
+    b'BqrtFQPIfZB8B","s":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B","a":{"d":"","role":"me'
+    b'mber","home":{"d":"","city":"Provo"},"i":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B"}'
+    b',"e":{"d":"","one":{"d":"","n":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B"}},"r":{"d"'
+    b':"","l":"law"}}')
+EmptySaidsMapNative = (
+    b'-GBt0J_v0OACDCCAACAA0J_tXacm0J_dEHUC36h_DRMAlZWRG86S1dW_FGHatr7TE9vO4b1aVKXn0J_iEK4n2AvC'
+    b'4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B0KrdEK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B0J_s'
+    b'EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B0J_a-IAb0J_d1AAP1AAFrole0Mmember1AAFhome-IAG'
+    b'0J_d1AAP1AAFcity0L_Provo0J_iEK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B0J_e-IAS0J_d1AAP'
+    b'Xone-IAO0J_d1AAP0J_nEK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B0J_r-IAE0J_d1AAP0J_lXlaw')
+EmptySaidsAggregate = (
+    b'{"v":"ACDCCAACAAJSONAAFk.","t":"acg","d":"EJisqsyYPPZuMbyW58HE8oDW8dHy5c8He2b90XCIl15F",'
+    b'"u":"","i":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B","rd":"EK4n2AvC4its8s1iggS9nazb'
+    b'-KAhoSnBqrtFQPIfZB8B","s":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B","A":["",{"d":""'
+    b',"i":"EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B"},{"d":"","city":"Provo"}],"e":{},"r"'
+    b':{}}')
+
+
+@pytest.mark.parametrize("raw, said", [
+    (EmptySaidsMap, "EL2g3DuXkFmncDkEO4Vi0TKRPE59qEA4p1RdTqDtlmom"),
+    (EmptySaidsMapNative, "EHUC36h_DRMAlZWRG86S1dW_FGHatr7TE9vO4b1aVKXn"),
+    (EmptySaidsAggregate, "EJisqsyYPPZuMbyW58HE8oDW8dHy5c8He2b90XCIl15F"),
+], ids=["map", "native map", "aggregate"])
+def test_serderacdc_accepts_empty_section_saids(raw, said):
+    """An empty section SAID claims nothing: the received bytes stay as they are
+    and the credential's own SAID still commits to the content."""
+    serder = SerderACDC(raw=raw)
+    assert serder.verify()
+    assert serder.raw == raw
+    assert serder.said == said
+    assert (serder.sad["A"][0] if "A" in serder.sad else serder.sad["a"]["d"]) == ""
+
+    # Authoring still fills every section SAID, and commits to the same content.
+    authored = SerderACDC(sad=serder.sad, makify=True)
+    assert authored.said == said
+    assert '"d":""' not in json.dumps(authored.sad, separators=(",", ":"))
+    assert "A" not in authored.sad or authored.sad["A"][0]
+
+
+@pytest.mark.parametrize("path", [
+    ("a", "d"), ("a", "home", "d"), ("e", "d"), ("e", "one", "d"), ("r", "d")])
+@pytest.mark.parametrize("claim", [None, "EK4n2AvC4its8s1iggS9nazb-KAhoSnBqrtFQPIfZB8B"],
+                         ids=["null", "false"])
+def test_serderacdc_refuses_null_or_false_section_said(path, claim):
+    """Only the empty string leaves a SAID out; other SAIDs beside it may stay empty."""
+    sad = json.loads(EmptySaidsMap)
+    block = sad
+    for label in path[:-1]:
+        block = block[label]
+    block[path[-1]] = claim
+    raw = json.dumps(sad, separators=(",", ":")).encode()
+    sad["v"] = versify(proto=Protocols.acdc, pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0,
+                       kind=Kinds.json, size=len(raw))
+    raw = json.dumps(sad, separators=(",", ":")).encode()
+    with pytest.raises(ValidationError):
+        SerderACDC(raw=raw)
+
+
+@pytest.mark.parametrize("old, new", [
+    (b'"role":"member"', b'"role":"master"'),      # attribute content
+    (b'"city":"Provo"', b'"city":"Ogden"'),        # nested content
+    (b'"l":"law"', b'"l":"war"'),                  # rule content
+])
+def test_serderacdc_empty_section_said_hides_no_change(old, new):
+    """Changed content under an empty section SAID fails the credential's SAID."""
+    assert old in EmptySaidsMap
+    with pytest.raises(ValidationError):
+        SerderACDC(raw=EmptySaidsMap.replace(old, new))
+
+
+def test_serderacdc_refuses_empty_said_outside_sections():
+    """An empty credential SAID, an empty inline schema $id and an empty SAID in
+    an independent section message are still refused."""
+    sad = json.loads(EmptySaidsMap)
+    raw = EmptySaidsMap.replace(sad["d"].encode(), b"")
+    raw = raw.replace(sad["v"].encode(),
+                      versify(proto=Protocols.acdc, pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0,
+                              kind=Kinds.json, size=len(raw)).encode())
+    with pytest.raises(ValidationError):
+        SerderACDC(raw=raw)
+
+    schema = {"$id": "", "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object"}
+    for authored, field in (
+            (SerderACDC(sad={**sad, "s": schema}, makify=True), ("s", "$id")),
+            (sectattr(dict(d="", role="member")), ("a", "d"))):
+        said = authored.sad[field[0]][field[1]].encode()
+        raw = authored.raw.replace(said, b"")
+        raw = raw.replace(authored.sad["v"].encode(),
+                          versify(proto=Protocols.acdc, pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0,
+                                  kind=Kinds.json, size=len(raw)).encode())
+        with pytest.raises(ValidationError):
+            SerderACDC(raw=raw)
+
 
 if __name__ == "__main__":
     test_fielddom()

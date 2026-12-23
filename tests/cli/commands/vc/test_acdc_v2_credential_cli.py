@@ -11,6 +11,7 @@ from keri.cli.common import setupHby
 from keri.app import Organizer
 from keri.core import Diger, Schemer, SerderACDC
 from keri.vc.proving import credential as legacy_credential
+from tests.acdc import emptySectionSaids
 from tests.cli.commands.vc.test_acdc_v2_registry_cli import kli
 
 
@@ -177,7 +178,8 @@ def test_verified_full_body_refuses_other_issuer_registry_aggregate_issuee_and_l
     wrong_issuee = acdcagg(israid=state['issuer'], regid=regid, aggregate=['', dict(d='', i=state['issuer'])])
     legacy = legacy_credential(schema=Diger(ser=b'legacy schema').qb64, issuer=state['issuer'],
                                recipient=state['recipient'], data=dict(role='member'), status=regid, version=Vrsn_1_0)
-    for body in (wrong_issuer, wrong_registry, wrong_issuee, legacy):
+    empty_said = emptySectionSaids(acdcmap(**common))
+    for body in (wrong_issuer, wrong_registry, wrong_issuee, legacy, empty_said):
         assert body.verify()
         (tmp_path / 'full.json').write_text(json.dumps(body.sad))
         create(tmp_path, state, 'refused', '--credential', '@' + str(tmp_path / 'full.json'), succeeds=False)

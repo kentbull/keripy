@@ -17,6 +17,16 @@ def load(value):
     return json.loads(Path(value[1:]).read_text() if value.startswith('@') else value)
 
 
+def requireSectionSaids(body):
+    """Refuse to create or issue a body that leaves a section SAID empty.
+
+    A received credential may leave one empty; an issuer here always fills them.
+    """
+    if body.leavesSaidsEmpty:
+        raise ConfigurationError('v2 ACDC body leaves a section SAID empty; '
+                                 'build it with vc create --data')
+
+
 def recipient(hby, value):
     """Resolve a local/contact alias or require one complete canonical AID."""
     if not value:
@@ -110,6 +120,7 @@ class AcdcV2Credential(doing.Doer):
             if (body.pvrsn != Vrsn_2_0 or body.ilk not in ('acm', 'act', 'acg') or not body.verify()
                     or body.israid != hab.pre or body.regid != reg.regk or body.iseaid != issuee):
                 raise ConfigurationError('verified v2 ACDC body must match the selected issuer, registry and recipient')
+            requireSectionSaids(body)
             scheming.validateSchema(body, hby.db)
             with Path(args.output).open('xb') as output:
                 output.write(body.raw)

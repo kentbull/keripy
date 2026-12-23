@@ -2749,6 +2749,59 @@ class SerderACDC(Serder):
         return Compactor(mad=section, makify=True, kind=kind)
 
 
+    @classmethod
+    def keepEmptySaids(cls, received, computed):
+        """Give ``computed`` the empty SAIDs that the received section carries.
+
+        WebOfTrust KERIpy's acdcmap (81712fba) sends a section given with
+        ``d=""`` as it is. An empty SAID claims nothing; the SAID of the ACDC
+        still commits to the content. Only the empty string counts as empty: a
+        null or false SAID stays different from the computed one.
+
+        Parameters:
+            received (Mapping | list): attribute, edge, rule or aggregate
+                section as received, or a block in one.
+            computed (Mapping | list): the same section with computed SAIDs.
+
+        Returns:
+            Mapping | list: copy of ``computed`` that differs from it only in
+                the SAIDs that ``received`` leaves empty.
+        """
+        if isinstance(received, Mapping) and isinstance(computed, Mapping):
+            return {label: cls._keepEmptySaid(label == "d", received.get(label), value)
+                    for label, value in computed.items()}
+
+        # The first item of an aggregate is its AGID.
+        if isinstance(received, list) and isinstance(computed, list):
+            return [cls._keepEmptySaid(index == 0, carried, value)
+                    for index, (carried, value) in enumerate(zip(received, computed))]
+
+        return computed
+
+
+    @classmethod
+    def _keepEmptySaid(cls, saidive, received, computed):
+        """Resolve one member for keepEmptySaids; ``saidive`` marks a SAID field."""
+        if saidive and received == "":
+            return ""
+        if isinstance(received, Mapping):
+            return cls.keepEmptySaids(received, computed)
+        return computed
+
+
+    @property
+    def leavesSaidsEmpty(self):
+        """Report whether a section of this verified ACDC leaves a SAID empty.
+
+        Authoring fills every section SAID, and changes nothing else in an ACDC
+        that verifies.
+
+        Returns:
+            bool: True when authoring the same content gives other bytes.
+        """
+        return SerderACDC(sad=self.sad, makify=True).raw != self.raw
+
+
     @property
     def uuid(self):
         """uuid property getter
@@ -2936,7 +2989,7 @@ class SerderACDC(Serder):
         #super(SerderACDC, self)._verify(**kwa)
         sad, saids = self._validate()
 
-        sad, raw, size = self._compute(sad=sad, saids=saids)
+        sad, raw, size = self._compute(sad=sad, saids=saids, received=True)
 
         if raw != self.raw:
             raise ValidationError(f"Invalid round trip of {sad} != \n"
@@ -3034,7 +3087,7 @@ class SerderACDC(Serder):
         self._sad = sad
 
 
-    def _compute(self, sad, saids, compactify=False):
+    def _compute(self, sad, saids, compactify=False, received=False):
         """Computes computed fields. These include size and said fields that have
         dummy characters. Replaces dummied fields with computed values.
         In the case of version strings replaces dummy size characters with
@@ -3053,6 +3106,10 @@ class SerderACDC(Serder):
             compactify (bool): True means return the most compact sad variant
                                False means return given sad but with saids computed
                                Default is False
+            received (bool): True means verify a received sad, whose sections
+                                may leave SAIDs empty, see keepEmptySaids
+                             False means author, which fills every section SAID
+                             Default is False
 
 
         """
@@ -3063,6 +3120,9 @@ class SerderACDC(Serder):
                        (Ilks.acm, Ilks.act, Ilks.acg, Ilks.ace, None))
         sectioned = (self.pvrsn.major >= 2 and self.ilk in
                      (Ilks.sch, Ilks.att, Ilks.agg, Ilks.edg, Ilks.rul))
+        # Only a whole ACDC commits to a section by a SAID of its own, so only
+        # there may a received section leave its SAIDs empty.
+        mayLeaveEmpty = received and compactable
         csad = copy.deepcopy(sad)
         if compactable or sectioned:
             for l in ("s", "a", "e", "r", "A"):
@@ -3086,6 +3146,8 @@ class SerderACDC(Serder):
                     expanded, commitment = sector.ael, sector.agid
                 else:
                     continue
+                if mayLeaveEmpty and l != "s":
+                    expanded = self.keepEmptySaids(v, expanded)
                 sad[l] = expanded
                 csad[l] = commitment if compactable and commitment else expanded
 

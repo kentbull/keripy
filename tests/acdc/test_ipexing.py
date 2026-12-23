@@ -27,7 +27,9 @@ from keri.acdc.chaining import Verdicts
 from keri.kering import Colds, MissingSignatureError, sniff
 from keri.help import helping
 from keri.peer import Exchanger, cloneMessage, serializeMessage
+from keri.peer.exchanging import loadParsedNestedSubstreams
 from keri.recording import TxnMsgCacheRecord
+from tests.acdc import emptySectionSaids
 
 # Patch it to a function to assert correct behavior
 class Recorder:
@@ -3150,6 +3152,42 @@ def test_ipex_v2_rejects_false_attribute_section_said():
         assert hby.db.exns.get(keys=(grantExn.said,)) is None
         assert hby.db.epse.get(keys=(grantExn.said,)) is None
         assert recorder.items == []
+
+
+@pytest.mark.parametrize("paths, kept", [([], True), ([""], True), (["a/home/city"], True),
+                                         (["a/role"], False)])
+def test_ipex_v2_accepts_empty_section_saids(paths, kept):
+    """A Grant from WebOfTrust KERIpy may leave the SAIDs of its sections empty.
+
+    The disclosure plan still decides which blocks must be compact, and the
+    stored node keeps the received bytes.
+    """
+    with openHby(name="ipex-v2-empty-section-saids", base="test",
+                 version=Vrsn_2_0) as hby:
+        hab = hby.makeHab(name="test")
+        recorder = Recorder()
+        exc = Exchanger(hby=hby, handlers=[])
+        loadHandlers(hby=hby, exc=exc, notifier=recorder)
+
+        authored = acdcmap(israid=hab.pre, uuid=Noncer().qb64, iseaid=hab.pre,
+                           attribute=dict(d="", role="member",
+                                          home=dict(d="", city="Provo")),
+                           rule=dict(d="", l="law"))
+        credential = emptySectionSaids(authored)
+        assert credential.leavesSaidsEmpty and not authored.leavesSaidsEmpty
+        assert credential.sad["a"]["home"]["d"] == ""
+
+        grantExn, grantAtc = ipexGrant(
+            hab=hab, recp=hab.pre, message="Here is the credential",
+            origin=_signed(credential, hab),
+            modifiers=dict(dp=[[[credential.schema["$id"], "/", paths]]]))
+        Parser(version=Vrsn_2_0).parse(ims=bytearray(grantExn.raw + grantAtc),
+                                       framed=False, exc=exc)
+
+        assert (hby.db.exns.get(keys=(grantExn.said,)) is not None) == kept
+        if kept:
+            node, = loadParsedNestedSubstreams(hby, grantExn.said)
+            assert node.serder.raw == credential.raw
 
 
 def test_ipex_v2_rejects_false_nested_attribute_said():

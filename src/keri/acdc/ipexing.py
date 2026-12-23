@@ -1344,11 +1344,7 @@ class IpexHandler:
                     return False
                 if partial is None:
                     return False
-                expected = partial.mad
-                if section.get("d") == "" and expected.get("d"):
-                    expected = dict(expected)
-                    expected["d"] = ""
-                if expected != section:
+                if SerderACDC.keepEmptySaids(section, partial.mad) != section:
                     return False
 
         # The plan must account for every disclosed node in canonical BFS order.
