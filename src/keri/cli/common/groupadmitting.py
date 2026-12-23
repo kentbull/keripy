@@ -228,7 +228,10 @@ class GroupAdmission:
                     # Kept for runtimes such as Locksmith; no BUP exists yet, so
                     # the lead sends root copies directly once the Admit completes.
                     continue
-                if cue['kin'] == 'sign':
+                if cue['kin'] == 'propose':
+                    # The person ran this command for this Grant, so it also approves the reply.
+                    self.dh.propose(self.xid, cue['said'])  # Cues 'sign', handled next.
+                elif cue['kin'] == 'sign':
                     owner.psr.parse(ims=bytearray(cue['msg']), local=True)
                     yield from self.broadcast(cue['msg'], reply=True)
                     print(json.dumps(dict(grant=self.grant.said, xid=self.xid,

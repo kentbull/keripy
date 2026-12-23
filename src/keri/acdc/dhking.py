@@ -86,7 +86,9 @@ class Dhke:
     the peer needs before the message cued after it, 'logs' asks the peer for
     key events that we need to read its query, and 'spurn' declines the Grant
     because an update of the issuer does not open (see ``finish``). A group
-    custodian's retention also cues
+    custodian that holds an unsigned reply cues
+    {kin: 'propose', dest: own group aid, said: said, msg: unsigned body}, and
+    signs nothing until its host calls ``propose``. Its retention also cues
     {kin: 'replicate', gid: aid, registries: [said]} so the application sends
     each root to every other current member (salting.RegistryRoot).
     The application owns delivery.
@@ -603,6 +605,32 @@ class Dhke:
         op['proposal'], op['public'], op['contribution'] = message.raw, dict(public), signed
         return signed
 
+    def propose(self, xid, said):
+        """Sign the reply that this custodian holds, and return the partial proposal.
+
+        ``said`` is the SAID of the body in the 'propose' cue: approval of the
+        Grant covers the Grant only, so the host names what gets signed. This is
+        ``approveGroupRoundProposal(ops, id)`` in keri-ts, where ``id`` is that SAID.
+        A 'sign' cue then carries the proposal to the other members, who
+        ``contribute`` to it. Repeats return the already signed bytes.
+        """
+        if not self.group:
+            raise ValidationError("a DH proposal requires a local group member")
+        op = self._operations.get(xid)
+        if op is None:
+            raise ValidationError("DH transaction has no local approval")
+        self._live(op)
+        self._custody(op, lead=True)
+        message = SerderKERI(raw=op['proposal']) if op['proposal'] is not None else None
+        if message is None or message.said != said:
+            raise ValidationError("this custodian holds no DH proposal with that SAID")
+        if op['contribution'] is None:
+            # Fixed only now: a reply that nobody signed may be built anew after a restart.
+            self._fixProposal(op, message.said)
+            op['contribution'] = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
+            self._cueOnce(dict(kin='sign', dest=self.hab.pre, msg=op['contribution']))
+        return op['contribution']
+
     def _derive(self, op, peer):
         """Return {registry: root} for one set of peer keys, before any Keeper write."""
         self._custody(op, lead=True)
@@ -822,7 +850,7 @@ class Dhke:
 
     def processQuery(self, serder, *, tsgs=None, cigars=None, **kwa):
         """Authenticate the issuer independently of optional KRAM acceptance."""
-        from ..core import messagize, reply
+        from ..core import messagize
         from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.qry or serder.ked.get("rr") != self.Route:
             raise ValidationError("invalid DH query or return route")
@@ -848,22 +876,31 @@ class Dhke:
         if self.group and not self._custody(op):
             return  # Non-leads can now review the lead's reply; they never generate keys.
         if op["reply"] is None:
-            if op['proposal'] is not None:
-                return  # A repeated query must not propose the same reply again.
-            message = reply(pre=self.hab.pre, route=self.Route,
-                            data=dict(x=op["x"], pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
-            signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
             if self.group:
-                self._fixProposal(op, message.said)
-                op['proposal'], op['contribution'] = message.raw, signed
-                self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
+                self._holdReply(op)
                 return
-            op["reply"], op["signedAt"] = signed, self.hab.kever.lastEst.d
+            op["reply"] = bytes(self.hab.endorse(self._replyBody(op), gvrsn=Vrsn_2_0))
+            op["signedAt"] = self.hab.kever.lastEst.d
             self._saveRound(op)
             self._retain(op, op["candidates"][-1])
         # Every copy of the query gets the one stored reply: the issuer may lack it.
         # Copies that arrive before it is sent share it.
         self._cueReply(op)
+
+    def _replyBody(self, op):
+        """Return a new unsigned reply with our public keys of the round."""
+        from ..core import reply
+        return reply(pre=self.hab.pre, route=self.Route,
+                     data=dict(x=op["x"], pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
+
+    def _holdReply(self, op):
+        """Hold the group's one reply unsigned, and ask the host to ``propose`` it."""
+        if op['contribution'] is not None:
+            return  # The host approved it already; the other members' signatures are due.
+        if op['proposal'] is None:
+            op['proposal'] = self._replyBody(op).raw
+        body = SerderKERI(raw=op['proposal'])
+        self._cueOnce(dict(kin='propose', dest=self.hab.pre, said=body.said, msg=body.raw))
 
     def _acceptQuery(self, op, serder, peer):
         """Take the peer's first query, or one that replaces the accepted query.
