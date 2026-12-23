@@ -1,43 +1,26 @@
 """Derivation and the live operation of the local IPEX DHKE profile.
 
-A registry root comes from one X25519 agreement under a salt suite. ``S0`` is
-what upstream KERIpy's ``/ipex/dhke`` example derives. ``S1`` is the HKDF profile
-of this fork and keri-ts. Neither is a KERI standard, and no message names one:
-an issuer derives under the suite it is set to, and an issuee tries each until
-the issuer's anchored update opens. The caller must authenticate the live Grant,
-participants and fresh registry scope before using these primitives.
+A registry root comes from one X25519 agreement: it is the first half of the
+``crypto_box`` key, as in upstream KERIpy's ``/ipex/dhke`` example. No KERI
+standard says so, and no message names the derivation. The caller must
+authenticate the live Grant, participants and fresh registry scope before using
+these primitives.
 """
 
-import hashlib
-import struct
 from collections import deque
 from datetime import timedelta
 
 import pysodium
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from ..core import Diger, Kramer, Matter, MtrDex, Prefixer, Saider, Salter, SerderKERI
+from ..core import Diger, Kramer, Matter, MtrDex, Prefixer, Salter, SerderKERI
 from ..core.kraming import fetchCacheType
 from ..help import helping, ogler
 from ..kering import AuthError, Ilks, KeriError, Kinds, ValidationError, Vrsn_2_0
 from ..recording import HeldQueryRecord
-from .agreeing import canonical, peerKey
+from .agreeing import peerKey
 
 logger = ogler.getLogger()
 
-
-# The suites an issuee tries, in this order.
-TriedSuites = ("S0", "S1")
-# The suite an issuer derives under when its host names none.
-DefaultIssuerSuite = "S0"
-# The codes of a peer's public key that each suite takes. S1 takes X25519 keys
-# only, because the key's text is an input of its derivation.
-KeyCodes = dict(S0=(MtrDex.X25519, MtrDex.Ed25519, MtrDex.Ed25519N),
-                S1=(MtrDex.X25519,))
-
-# The label of S1, also an input of its derivation.
-Domain = b"KERI/ipex/dhke/X25519-HKDF-SHA256-Salt128/v1"
 
 # Seconds from sending a query to its first copy; each later gap is twice the last.
 FirstResendGap = 1
@@ -55,11 +38,6 @@ MaxUnreadQueries = 4
 MaxUnreadQuerySize = 65536
 
 
-def takesKeys(suite, publics):
-    """Report whether a salt suite derives from every public key in ``publics``."""
-    return all(peerKey(public).code in KeyCodes[suite] for public in publics)
-
-
 def generateKeyPair():
     """Return (private bytes, public qb64) for one fresh registry operation."""
     private = pysodium.randombytes(32)
@@ -67,54 +45,24 @@ def generateKeyPair():
     return private, Matter(raw=public, code=MtrDex.X25519).qb64
 
 
-def deriveRoot(private, *, suite, role, x, grant, registry, issuer, issuee,
-               issuer_pk, issuee_pk):
+def deriveRoot(private, own, peer):
     """Derive the Salt128 that both parties share for one registry.
 
-    ``suite`` is ``S0`` or ``S1``. ``role`` is the local party, either ``issuer``
-    or ``issuee``. The advertised key for that role must be the X25519 key of the
-    supplied 32-byte ephemeral private key. S1 binds the salt to the exact Grant,
-    registry, parties and keys; S0 does not, so a key pair must be fresh for each
-    registry of each round. XIP identity ``x`` may differ from ``grant`` for
-    Apply/Offer-first flows. Returns a Salter. Malformed input, mismatched local
-    keys and peer keys that the suite does not take raise ValueError.
+    ``private`` is the local 32-byte ephemeral key, ``own`` the X25519 public key
+    this side advertised for it, and ``peer`` the public key of the other party,
+    with any code that ``peerKey`` takes. Nothing binds the salt to the Grant, the
+    registry or the parties, so a key pair must be fresh for each registry of each
+    round. Returns a Salter. Raises ValueError for malformed input, a local key
+    that does not match, and a peer key that no agreement may use.
     """
-    if suite not in KeyCodes:
-        raise ValueError("salt suite must be S0 or S1")
-    if role not in ("issuer", "issuee"):
-        raise ValueError("role must be issuer or issuee")
     if not isinstance(private, (bytes, bytearray, memoryview)) or len(private) != 32:
         raise ValueError("expected a 32-byte ephemeral private key")
     private = bytes(private)
-    for value in (x, grant, registry):
-        canonical(value, Saider)
-    for value in (issuer, issuee):
-        canonical(value, Prefixer)
-    issuerKey, issueeKey = peerKey(issuer_pk), peerKey(issuee_pk)
-    own, peer = (issuerKey, issueeKey) if role == "issuer" else (issueeKey, issuerKey)
-    isOwn = own.code == MtrDex.X25519 and own.raw == pysodium.crypto_scalarmult_curve25519_base(private)
-    if not isOwn:
+    advertised = Matter(raw=pysodium.crypto_scalarmult_curve25519_base(private), code=MtrDex.X25519)
+    if own != advertised.qb64:
         raise ValueError("local ephemeral private and public keys do not match")
-    if peer.code not in KeyCodes[suite]:
-        raise ValueError(f"salt suite {suite} takes no public key of code {peer.code}")
-    if suite == "S0":
-        raw = pysodium.crypto_box_beforenm(peer.raw, private)[:16]
-    else:
-        raw = _saltS1(private, peer.raw, (x, grant, registry, issuer, issuee, issuer_pk, issuee_pk))
-    return Salter(raw=raw, code=MtrDex.Salt_128)
-
-
-def _saltS1(private, peer, transcript):
-    """Return the 16 bytes that S1 derives with HKDF-SHA256 from one agreement.
-
-    Its info is the label and then each transcript field, every part behind its
-    4-byte length.
-    """
-    shared = pysodium.crypto_scalarmult_curve25519(private, peer)
-    parts = [Domain, *(value.encode("ascii") for value in transcript)]
-    info = b"".join(struct.pack(">I", len(part)) + part for part in parts)
-    return HKDF(algorithm=hashes.SHA256(), length=16,
-                salt=hashlib.sha256(Domain).digest(), info=info).derive(shared)
+    return Salter(raw=pysodium.crypto_box_beforenm(peerKey(peer).raw, private)[:16],
+                  code=MtrDex.Salt_128)
 
 
 class Dhke:
@@ -146,21 +94,15 @@ class Dhke:
     return through the same Parser/KRAM/Revery threshold owners before a query
     becomes outstanding or a reply permits Keeper retention. No signature pool
     or recovery state belongs to this operation.
-
-    ``issuerSuite`` names the salt suite under which ``hab`` derives as an
-    issuer. As an issuee it derives under every suite, and ``finish`` keeps the
-    roots that open the issuer's update.
     """
     Route = "/ipex/dhke"
 
-    def __init__(self, hab, exc, *, issuerSuite=DefaultIssuerSuite):
+    def __init__(self, hab, exc):
         from ..app.habbing import GroupHab, Hab
         if (not isinstance(hab, (Hab, GroupHab)) or hab.db is not exc.hby.db
                 or isinstance(hab, GroupHab) and not isinstance(hab.mhab, Hab)):
             raise ValueError("DH requires a local signing habitat and its Exchanger")
-        if issuerSuite not in KeyCodes:
-            raise ValueError("the issuer's salt suite must be S0 or S1")
-        self.hab, self.exc, self.issuerSuite = hab, exc, issuerSuite
+        self.hab, self.exc = hab, exc
         self.group = isinstance(hab, GroupHab)
         self.cues = deque()
         self._operations = {}
@@ -205,7 +147,7 @@ class Dhke:
                   # When the next copy of our outstanding query is due.
                   resendAt=None, resendGap=None,
                   # The peer's accepted queries, oldest first, and for each its
-                  # candidate roots by suite. The issuer has one such entry.
+                  # candidate roots by registry. The issuer has one such entry.
                   queries=[], replacements=0, candidates=[],
                   # The candidate that the Keeper holds.
                   retained=None,
@@ -309,10 +251,10 @@ class Dhke:
         for stream in stored.queries:
             query, _ = self._parse(stream)
             op["peer"] = dict(query.ked["q"]["pk"])
-            op["candidates"].append(self._derive(op, op["peer"], "issuee"))
+            op["candidates"].append(self._derive(op, op["peer"]))
             op["queries"].append(query)
         op["completed"] = True
-        self._retain(op, self._likeliest(op))
+        self._retain(op, op["candidates"][-1])
 
     def _fixProposal(self, op, said):
         """Let a group member sign one reply body per round, also after a restart."""
@@ -595,9 +537,6 @@ class Dhke:
         opposite = (op["peer"] if own else op["public"]) or {}
         if keys & self._checkKeys(opposite):
             raise ValidationError("each DH party must use its own public keys")
-        isPeerReply = role == "issuer" and not own
-        if isPeerReply and not takesKeys(self.issuerSuite, data["pk"].values()):
-            raise ValidationError(f"salt suite {self.issuerSuite} takes no such DH public key")
         # The first accepted reply fixes the issuer's round. processQuery decides
         # separately about a query that differs from the accepted one.
         fixed = field == "a" and not own and op["peer"] is not None
@@ -648,37 +587,18 @@ class Dhke:
         op['proposal'], op['public'], op['contribution'] = message.raw, dict(public), signed
         return signed
 
-    def _derive(self, op, peer, role):
-        """Compute every root before any Keeper write.
-
-        Returns {suite: {registry: root}}: for an issuer its one suite, and for
-        an issuee every suite that takes the issuer's keys.
-        """
+    def _derive(self, op, peer):
+        """Return {registry: root} for one set of peer keys, before any Keeper write."""
         self._custody(op, lead=True)
-        suites = (self.issuerSuite,) if role == "issuer" else TriedSuites
-        return {suite: {registry: deriveRoot(
-            op["private"][registry], suite=suite, role=role, x=op["x"], grant=op["grant"],
-            registry=registry, issuer=op["issuer"], issuee=op["issuee"],
-            issuer_pk=op["public"][registry] if role == "issuer" else peer[registry],
-            issuee_pk=peer[registry] if role == "issuer" else op["public"][registry])
-            for registry in op["registries"]}
-            for suite in suites if takesKeys(suite, peer.values())}
-
-    @staticmethod
-    def _likeliest(op):
-        """Return the roots to keep until the issuer's BUP shows its query and suite.
-
-        That is the newest query under the first suite, which is an issuer's default.
-        """
-        roots, *_ = op["candidates"][-1].values()
-        return roots
+        return {registry: deriveRoot(op["private"][registry], op["public"][registry], peer[registry])
+                for registry in op["registries"]}
 
     def _retain(self, op, roots):
         """Write one candidate's roots to the Keeper.
 
-        An issuee may replace its own earlier candidate, because only the
-        issuer's BUP shows which roots are in use (see ``finish``). It keeps its
-        private keys until then, for a query that replaces this one.
+        An issuee keeps the roots of the newest query, and may replace them,
+        because only the issuer's BUP shows which are in use (see ``finish``). It
+        keeps its private keys until then, for a query that replaces this one.
         """
         manager = self.hab.mgr
         keep = manager.pinRegistryRoot if op["completed"] else manager.putRegistryRoot
@@ -924,7 +844,7 @@ class Dhke:
                 return
             op["reply"], op["signedAt"] = signed, self.hab.kever.lastEst.d
             self._saveRound(op)
-            self._retain(op, self._likeliest(op))
+            self._retain(op, op["candidates"][-1])
         # Every copy of the query gets the one stored reply: the issuer may lack it.
         # Copies that arrive before it is sent share it.
         self._cueReply(op)
@@ -942,7 +862,7 @@ class Dhke:
             if not op["public"]:
                 for registry in op["registries"]:
                     op["private"][registry], op["public"][registry] = generateKeyPair()
-            op["candidates"].append(self._derive(op, peer, "issuee"))
+            op["candidates"].append(self._derive(op, peer))
         op["queries"].append(serder)
         op["peer"] = dict(peer)
         if replacing:
@@ -951,7 +871,7 @@ class Dhke:
         if op["completed"]:
             if not self.group:
                 self._saveRound(op)
-            self._retain(op, self._likeliest(op))
+            self._retain(op, op["candidates"][-1])
 
     def processReply(self, *, serder, diger, route, cigars=None, tsgs=None, attachments):
         """Verify the issuee reply through Revery before deriving or retaining."""
@@ -973,7 +893,7 @@ class Dhke:
             return
         if own:
             if self._custody(op) and not op['completed']:
-                self._retain(op, self._likeliest(op))
+                self._retain(op, op["candidates"][-1])
             if op['reply'] is None:
                 groups = [group for group in fetchTsgs(db=self.hab.db.tsgs, diger=diger)
                           if group[0].qb64 == self.hab.pre]
@@ -981,8 +901,8 @@ class Dhke:
             if self._custody(op):
                 self._cueOnce(dict(kin='reply', dest=op['issuer'], msg=op['reply']))
         elif self._custody(op) and not op["completed"]:
-            op["candidates"].append(self._derive(op, peer, "issuer"))
-            self._retain(op, self._likeliest(op))
+            op["candidates"].append(self._derive(op, peer))
+            self._retain(op, op["candidates"][-1])
             op["peer"] = dict(peer)
 
     @staticmethod
@@ -1006,19 +926,17 @@ class Dhke:
 
         The newest query is the likeliest one that the issuer used.
         """
-        for candidate in reversed(op["candidates"]):
-            for roots in candidate.values():
-                openings = self._openings(disclosed, roots)
-                if openings is not None:
-                    return roots, openings
+        for roots in reversed(op["candidates"]):
+            openings = self._openings(disclosed, roots)
+            if openings is not None:
+                return roots, openings
         raise ValidationError("current registry head does not open this credential as issued")
 
     def finish(self, xid):
         """Complete this issuance's pending Grant from current issued openings.
 
-        The openings also show which accepted query the issuer used, and under
-        which salt suite it derived. Those roots become the retained ones; other
-        candidates and our private keys go.
+        The openings also show which accepted query the issuer used. Its roots
+        become the retained ones; other candidates and our private keys go.
 
         This is local evidence retry, not another KRAM acceptance. Only the
         current authenticated BUP may open the exact credential as 'issued'; a
