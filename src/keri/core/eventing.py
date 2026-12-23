@@ -1601,6 +1601,28 @@ def _v2bond(bond):
     return bond
 
 
+def emptyAttachments(gvrsn=Version):
+    """Build the attachments of a message that carries none.
+
+    The group holds an empty ControllerIdxSigs: ``-CAB-KAA`` in genus v2 and
+    ``-VAB-AAA`` in genus v1. CESR does not ask for it, and this parser also
+    reads a body alone or an empty ``-CAA``. WebOfTrust KERIpy (81712fba) looks
+    for a counter behind a framed body and for another one inside each
+    attachment group it opens, and drops the rest of the stream when one is
+    missing. These are the bytes its own IPEX encoder writes.
+
+    Parameters:
+        gvrsn (Versionage): CESR genus version of the enclosing stream.
+
+    Returns:
+        bytearray: attachment group that holds no evidence."""
+    sigs = Counter(Codens.ControllerIdxSigs, count=0, version=gvrsn).qb64b
+    atc = bytearray(Counter(Codens.AttachmentGroup, count=len(sigs) // 4,
+                            version=gvrsn).qb64b)
+    atc.extend(sigs)
+    return atc
+
+
 def messagize(serder, *, sigers=None, tsgs=None, lsgs=None, wigers=None,
                          cigars=None, bonds=None, nests=None,
                          framed=False, nested=False, gvrsn=Version, genusify=False):

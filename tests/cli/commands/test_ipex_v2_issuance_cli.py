@@ -27,6 +27,7 @@ from keri.peer.exchanging import loadParsedNestedSubstreams, serializeParsedSubs
 from keri.kering import KeriError
 from keri.help import fromIso8601
 
+from tests.acdc import emptySectionSaids
 from tests.cli.commands.test_ipex_v2_negotiation_cli import enable_kram, exchange_deadline, kli
 
 
@@ -675,11 +676,17 @@ def test_finite_grant_timeout_keeps_registry_unissued_and_has_no_restart_keys(tm
     kli(tmp_path, 'vc', 'registry', 'incept', *issuer['args'], '--registry-name', 'fresh')
     bodyfile, grantfile = tmp_path / 'body.cesr', tmp_path / 'pending.cesr'
     kli(tmp_path, 'vc', 'create', *issuer['args'], '--registry-name', 'fresh',
-        '--recipient', holder['pre'], '--data', '{"role":"reader"}', '--output', str(bodyfile))
+        '--recipient', holder['pre'], '--data', '{"d":"","role":"reader"}', '--output', str(bodyfile))
     arguments = ['ipex', 'grant', *issuer['args'], '--credential', str(bodyfile),
         '--recipient', holder['pre'], '--input', str(holder['public']), '--deliver', '--output', str(grantfile)]
     assert 'requires --credential and --issue' in kli(tmp_path, *arguments, succeeds=False)
     assert not grantfile.exists()
+    # A received credential may leave a section SAID empty; an issued one may not.
+    authored = bodyfile.read_bytes()
+    bodyfile.write_bytes(emptySectionSaids(SerderACDC(raw=authored)).raw)
+    assert 'leaves a section SAID empty' in kli(tmp_path, *arguments, '--issue', succeeds=False)
+    assert not grantfile.exists()
+    bodyfile.write_bytes(authored)
     output = kli(tmp_path, *arguments, '--issue', '--timeout', '0.4', succeeds=False)
     assert 'before --timeout' in output
     selected = next(json.loads(line) for line in output.splitlines() if line.startswith('{'))

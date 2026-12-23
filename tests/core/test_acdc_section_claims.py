@@ -136,6 +136,20 @@ def _wire(original, sad):
     return original.dumps(sad, kind=original.kind)
 
 
+# Where _sections carries a SAID in its attribute, edge and rule sections.
+SectionSaids = [("a", "d"), ("a", "contact", "d"), ("e", "member", "d"), ("r", "terms", "d")]
+
+
+def _claiming(original, path, claim):
+    """Give the wire bytes and sad of ``original`` with ``claim`` at ``path``."""
+    sad = deepcopy(original.sad)
+    target = sad
+    for field in path[:-1]:
+        target = target[field]
+    target[path[-1]] = claim
+    return _wire(original, sad), sad
+
+
 @pytest.mark.parametrize("kind", KindsToTest)
 def test_authoring_fills_expanded_section_claims(kind):
     authored = _sections(kind)
@@ -159,17 +173,13 @@ def test_authoring_fills_expanded_section_claims(kind):
 
 
 @pytest.mark.parametrize("kind", KindsToTest)
-@pytest.mark.parametrize("path", [("a", "d"), ("a", "contact", "d"),
-                                  ("e", "member", "d"), ("r", "terms", "d"), ("s", "$id")])
-@pytest.mark.parametrize("claim", ["", Diger(ser=b"unrelated block").qb64])
+@pytest.mark.parametrize("path, claim", [
+    *((path, Diger(ser=b"unrelated block").qb64) for path in (*SectionSaids, ("s", "$id"))),
+    (("s", "$id"), ""),
+])
 def test_received_section_claim_is_refused_without_repair(kind, path, claim):
     original = _sections(kind)
-    sad = deepcopy(original.sad)
-    target = sad
-    for field in path[:-1]:
-        target = target[field]
-    target[path[-1]] = claim
-    raw = _wire(original, sad)
+    raw, sad = _claiming(original, path, claim)
     received = SerderACDC(raw=raw, verify=False)
     assert not received.verify()
     assert received.raw == raw and received.sad == sad
@@ -178,6 +188,18 @@ def test_received_section_claim_is_refused_without_repair(kind, path, claim):
     repaired = SerderACDC(sad=sad, makify=True)
     assert repaired.said == original.said
     assert repaired.raw == original.raw
+
+
+@pytest.mark.parametrize("kind", KindsToTest)
+@pytest.mark.parametrize("path", SectionSaids)
+def test_received_empty_section_said_is_kept(kind, path):
+    original = _sections(kind)
+    raw, sad = _claiming(original, path, "")
+    received = SerderACDC(raw=raw)
+    assert received.verify()
+    assert received.raw == raw and received.sad == sad
+    assert received.said == original.said
+    assert SerderACDC(sad=sad, makify=True).raw == original.raw
 
 
 @pytest.mark.parametrize("kind", KindsToTest)
@@ -215,7 +237,7 @@ def test_aggregate_and_section_messages_normalize_known_claims(kind):
             continue
         sad = deepcopy(original.sad)
         if position == 0:
-            sad["A"][0] = ""
+            sad["A"][0] = Diger(ser=b"wrong aggregate").qb64
         else:
             sad["A"][1]["d"] = Diger(ser=b"wrong element").qb64
         assert not SerderACDC(raw=_wire(original, sad), verify=False).verify()

@@ -10,7 +10,7 @@ from ...app.grouping import MultisigNotificationHandler
 from ...core import Parser, SerderACDC, messagize
 from ...kering import ConfigurationError, KeriError
 from ...peer.exchanging import loadParsedNestedSubstreams, serializeParsedSubstream, verify
-from .credentialing import recipient
+from .credentialing import recipient, requireSectionSaids
 from .negotiating import IpexV2Negotiation
 from .witnessing import witnessAuths
 from . import registryanchoring, rootreplicating, sending
@@ -78,6 +78,7 @@ class GroupIssuance:
                 or self.body.pvrsn != Vrsn_2_0 or self.body.ilk not in ('acm', 'act', 'acg')
                 or self.body.israid != owner.hab.pre or self.body.iseaid != self.recipient):
             raise ConfigurationError('group public body must exactly match selected issuer and recipient')
+        requireSectionSaids(self.body)
         # Imported accepted RIPs intentionally have no managed Registry alias.
         rip = owner.rgy.store.headEvent(self.body.regid)
         if rip is None or rip.ilk != 'rip':

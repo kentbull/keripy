@@ -26,7 +26,8 @@ from keri.core import (Noncer, Signer, Counter, Codens, Kever, Parser,
                        deReceiptCouple, deSourceCouple, deReceiptTriple,
                        deTransReceiptQuadruple, deTransReceiptQuintuple,
                        incept, rotate, interact, receipt, query, delcept,
-                       deltate, exchept, state, messagize, loadEvent)
+                       deltate, exchept, state, messagize, emptyAttachments,
+                       loadEvent)
 
 from keri.db import openDB, dgKey, snKey
 from keri.help import helping, ogler
@@ -2972,6 +2973,24 @@ def test_messagize_v2_json_with_nests():
                     b'SlOtM3pvTbWUM2ER5WCHqGQJ')
 
         """Done Test"""
+
+
+@pytest.mark.parametrize("vrsn, expected, others", [
+    (Vrsn_1_0, b"-VAB-AAA", (b"-VAA", b"-AAA")),
+    (Vrsn_2_0, b"-CAB-KAA", (b"-CAA", b"-KAA")),
+])
+def test_empty_attachments(vrsn, expected, others):
+    """A message without attachments ends in a group with an empty signature
+    group; the messages behind every such ending stay readable."""
+    assert emptyAttachments(vrsn) == expected
+
+    serders = [incept(keys=[Signer(raw=bytes([i]) * 32).verfer.qb64], code=MtrDex.Blake3_256,
+                      kind=Kinds.json, pvrsn=vrsn, version=vrsn) for i in range(2)]
+    for ending in (expected, *others):
+        ims = bytearray(b"".join(serder.raw + ending for serder in serders))
+        parsed = Parser(version=vrsn).parse(ims=ims, framed=True, processive=False)
+        assert [msg.serder.said for msg in parsed] == [serder.said for serder in serders]
+        assert not any(msg.sigers for msg in parsed)
 
 
 def test_messagize_with_prior_next():

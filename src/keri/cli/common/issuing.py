@@ -7,7 +7,7 @@ from pathlib import Path
 from hio.base import doing
 
 from . import anchorquerying, evidencing, registryanchoring, sending, parseVersion, setupHby
-from .credentialing import recipient
+from .credentialing import recipient, requireSectionSaids
 from .negotiating import IpexV2Negotiation
 from .witnessing import witnessAuths
 from ... import Kinds, Vrsn_1_0, Vrsn_2_0
@@ -183,6 +183,7 @@ class IpexV2Issuance(doing.DoDoer):
                         or body.ilk not in ('acm', 'act', 'acg') or body.israid != self.hab.pre
                         or body.iseaid != recp or body.regid not in self.rgy.regs):
                     raise ConfigurationError('v2 ACDC public body must exactly match issuer, recipient and local registry')
+                requireSectionSaids(body)
                 registry = self.rgy.regs[body.regid]
                 rip = self.rgy.store.headEvent(registry.regk)
                 if rip is None or rip.ilk != 'rip':

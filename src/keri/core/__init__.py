@@ -20,7 +20,7 @@ from .eventing import (simple, ample, deWitnessCouple, deReceiptCouple,
                        deTransReceiptQuintuple, verifySigs, validateSigs,
                        state, incept, delcept, rotate, deltate,
                        interact, receipt, query, reply, prod, bare, loadEvent,
-                       exchept, exchange, messagize, Kever, Kevery, LastEstLoc)
+                       exchept, exchange, messagize, emptyAttachments, Kever, Kevery, LastEstLoc)
 from .indexing import (Indexer, Siger, Xizage, IdrDex, IdxSigDex, IdxCrtSigDex,
                        IdxBthSigDex)
 from .kraming import Kramer, AuthTypes, Pruner
