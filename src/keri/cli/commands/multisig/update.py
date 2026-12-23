@@ -93,10 +93,12 @@ class UpdateDoer(doing.DoDoer):
         msg = self.hab.query(pre=self.hab.pre, src=self.wit, route="ksn")
         witer.msgs.append(bytearray(msg))
 
-        while not witer.idle:
+        while not witer.idle and not witer.failed:
             yield self.tock
 
         self.remove([witer])
+        if witer.failed and not witer.idle:
+            raise ConfigurationError(f"unable to query witness {self.wit}: {witer.error}")
 
         start = time.perf_counter()
         while True:

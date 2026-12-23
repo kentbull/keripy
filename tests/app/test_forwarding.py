@@ -23,14 +23,16 @@ from keri.kering import Vrsn_1_0, Vrsn_2_0, Ilks, Roles, Schemes, Kinds
 
 from keri.app import (Mailboxer, ForwardHandler, Poster,
                       StreamPoster, HttpEnd,
-                      openHab, openHby, setupWitness)
+                      TCPMessenger, openHab, openHby, setupWitness)
 
 from keri.app.forwarding import forwardEnvelope, introduce
 from keri.app.grouping import multisigInceptExn
 from keri.db import openLMDB, dgKey
 from keri.peer import specialExchange, Exchanger, serializeMessage, verify
 from keri.peer.exchanging import loadParsedNestedSubstreams
+from keri.recording import EndpointRecord, LocationRecord
 from keri.spac import payloading
+from tests.support.scheduling import openDoist
 
 
 
@@ -315,6 +317,61 @@ def test_stream_poster_forwards_native_grant_with_registry_proof(monkeypatch, ki
         proofs = restored.nests[0].bsqs + restored.nests[0].bsss
         assert len(proofs) == 1
         assert b"".join(item.qb64b for item in proofs[0]) == blinder.qb64b
+
+
+def test_poster_removes_completed_forwarding_messenger(monkeypatch):
+    with openHab(name="sender", temp=True, version=Vrsn_1_0,
+                 kind=Kinds.json) as (hby, hab), \
+            openHab(name="receiver", temp=True, version=Vrsn_1_0) as (_, recp):
+        messenger = doing.Doer()
+        messenger.msgs = []
+        messenger.idle = False
+        messenger.failed = False
+        monkeypatch.setattr("keri.app.forwarding.messengerFrom",
+                            lambda **kwa: messenger)
+        poster = Poster(hby=hby)
+        poster.wind(tymth=tyming.Tymist().tymen())
+        event = exchange(route="/echo", attributes=dict(msg="test"),
+                         sender=hab.pre, version=Vrsn_1_0, kind=Kinds.json)
+        attachment = hab.endorse(event, last=False, framed=False,
+                                 gvrsn=Vrsn_1_0)
+        del attachment[:event.size]
+        forward = poster.forward(
+            hab=hab,
+            ends={recp.pre: {Schemes.tcp: "tcp://127.0.0.1:5631"}},
+            recp=recp.pre,
+            serder=event,
+            atc=attachment,
+            topic="echo",
+        )
+
+        next(forward)
+        assert messenger in poster.doers
+        messenger.idle = True
+        with pytest.raises(StopIteration):
+            next(forward)
+        assert messenger not in poster.doers
+
+
+def test_poster_does_not_cue_failed_delivery():
+    """A peer that refuses the connection ends that delivery with a logged error.
+    The Poster stays scheduled, releases the messenger and reports nothing sent."""
+    with (openHab(name="sender", temp=True, version=Vrsn_1_0, kind=Kinds.json) as (hby, hab),
+          openHab(name="receiver", temp=True, version=Vrsn_1_0) as (_, recp)):
+        hby.db.ends.pin(keys=(recp.pre, Roles.controller, recp.pre),
+                        val=EndpointRecord(allowed=True))
+        hby.db.locs.pin(keys=(recp.pre, Schemes.tcp),
+                        val=LocationRecord(url="tcp://127.0.0.1:invalid"))
+        poster = Poster(hby=hby)
+        event = exchange(route="/echo", attributes=dict(msg="test"),
+                         sender=hab.pre, version=Vrsn_1_0, kind=Kinds.json)
+        poster.send(src=hab.pre, dest=recp.pre, topic="echo", serder=event)
+        with openDoist(doers=[poster], tock=0.03125, limit=1.0) as doist:
+            for _ in range(8):
+                doist.recur()
+            assert not poster.evts and not poster.cues
+            assert not poster.done
+            assert not any(isinstance(doer, TCPMessenger) for doer in poster.doers)
 
 
 def test_postman(seeder, witnessPorter):

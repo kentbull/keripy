@@ -5,10 +5,10 @@ from keri.core import (Salter, Kevery, SealEvent,
                        Router, Revery, Parser,
                        Seqner, Diger, SerderKERI)
 
-from keri.app import openHby
+from keri.core.eventing import query
+from keri.app import Mailboxer, Respondant, openHby
 from keri.vc import credential
 from keri.vdr import Reger, Regery, Tever, Tevery
-from keri.vdr.eventing import query
 
 
 
@@ -183,6 +183,50 @@ def test_tsn_message_missing_anchor(mockHelpingNowUTC, mockCoringRandomNonce):
         # check to make sure the tsn has been saved
         saider = bamReger.txnsb.saiderdb.get(keys=(issuer.regk, bobHab.pre))
         assert saider.qb64b == b'EClqKVJREM3MWKBqR2j712s3Z6rPxhqO-h-p8Ls6_9hQ'
+
+
+def test_tsn_query_cues_signable_reply():
+    """The cue for a registry state query has the shape of the key state reply cue,
+    and the Respondant mails the reply to the querier."""
+    with openHby(name="wes", temp=True) as wesHby, openHby(name="bob", temp=True) as bobHby:
+        wesHab = wesHby.makeHab(name="wes", transferable=False)
+        bobHab = bobHby.makeHab(name="bob")
+        regery = Regery(hby=bobHby, name="test", temp=True)
+        issuer = regery.makeRegistry(prefix=bobHab.pre, name=bobHab.name,
+                                     version=Vrsn_1_0, kind=Kinds.json)
+        seal = SealEvent(issuer.regk, "0", issuer.regd)._asdict()
+        bobHab.interact(data=[seal])
+        issuer.anchorMsg(pre=issuer.regk, regd=issuer.regd,
+                         seqner=Seqner(sn=bobHab.kever.sn),
+                         saider=Diger(qb64=bobHab.kever.serder.said))
+        regery.processEscrows()
+
+        kvy = Kevery(db=wesHby.db, lax=False, local=False)
+        for sn in (0, 1):
+            Parser().parse(ims=bobHab.msgOwnEvent(sn=sn), kvy=kvy)
+
+        rep = Respondant(hby=wesHby, mbx=Mailboxer(name="wes", temp=True))
+        tvy = Tevery(reger=Reger(name="wes", temp=True), db=wesHby.db, local=False,
+                     cues=rep.cues)
+        for msg in regery.reger.clonePreIter(pre=issuer.regk, fn=0):
+            Parser().parse(ims=bytearray(msg), tvy=tvy)
+        assert issuer.regk in tvy.tevers
+
+        message = bobHab.query(pre="", src=wesHab.pre, route="tsn",
+                               query=dict(ri=issuer.regk))
+        Parser().parse(ims=message, tvy=tvy)
+
+        cue = rep.cues.pull()
+        assert not rep.cues
+        assert cue["src"] == wesHab.pre and cue["dest"] == bobHab.pre
+        serder = cue["serder"]
+        assert serder.ked["r"] == f"/tsn/registry/{wesHab.pre}"
+        state = asdict(tvy.tevers[issuer.regk].state())
+        assert serder.ked["a"] == state | dict(dt=serder.ked["a"]["dt"])  # dt is query time
+
+        rep.processCue(cue)
+        sent = rep.postman.evts[0]
+        assert sent["dest"] == bobHab.pre and sent["serder"].said == serder.said
 
 
 def test_tsn_from_witness(mockHelpingNowUTC, mockCoringRandomNonce):
@@ -484,13 +528,13 @@ def test_credential_tsn_message(mockHelpingNowUTC, mockCoringRandomNonce, mockHe
 
         # A real legacy query must cue both the registry and issued credential state.
         regery.tvy.cues.clear()
-        request = query(regk=issuer.regk, vcid=creder.said, route="tsn",
-                        version=Vrsn_1_0, kind=Kinds.json)
+        request = query(route="tsn", version=Vrsn_1_0, kind=Kinds.json,
+                        query=dict(i=creder.said, ri=issuer.regk, src=bobHab.pre))
         regery.tvy.processQuery(request, source=bobHab.kever.prefixer)
         replies = list(regery.tvy.cues)
-        assert [(cue["route"], cue["data"]) for cue in replies] == [
+        assert [(cue["route"], cue["serder"].ked["a"]) for cue in replies] == [
             ("/tsn/registry", asdict(rsr)), ("/tsn/credential", asdict(ctsn))]
-        assert all(cue["dest"] == bobHab.kever.prefixer for cue in replies)
+        assert all(cue["src"] == cue["dest"] == bobHab.pre for cue in replies)
 
         rpy = bobHab.reply(route="/tsn/credential/" + bobHab.pre, data=asdict(ctsn), gvrsn=Vrsn_1_0, version=Vrsn_1_0, kind=Kinds.json)
 

@@ -640,6 +640,7 @@ def setup(name="who", temp=False, tymth=None, isith=None, count=1,
     Setup and return doers list to run controller"""
 
     from ..app.habbing import Habery, HaberyDoer
+    from ..app.indirecting import HttpTimeout
 
     # setup habery with resources
     hby = Habery(name=name, base="endo", temp=True, free=True)
@@ -664,7 +665,8 @@ def setup(name="who", temp=False, tymth=None, isith=None, count=1,
     myapp = falcon.App(cors_enable=True)  # falcon.App instances are callable WSGI apps
     loadEnds(myapp, tymth=tymth, hby=hby)
 
-    webServer = http.Server(name="keri.wsgi.server", app=myapp, port=webPort, wl=wl)
+    webServer = http.Server(name="keri.wsgi.server", app=myapp, port=webPort, wl=wl,
+                            tymeout=HttpTimeout)
     webServerDoer = http.ServerDoer(server=webServer)
 
     # server = tcp.Server(host="", port=localPort, wl=wl)

@@ -2764,133 +2764,150 @@ class BaseHab:
                 events.
             kind (str): Serialization kind for generated receipt events.
 
+        A remote peer decides which cues arise and some of their values, so a cue
+        that cannot be processed is logged and dropped.
+
         Yields:
             bytearray: message(s) produced for each cue."""
         while cues:  # iteratively process each cue in cues
-            msgs = bytearray()
             cue = cues.pull()  # cues.popleft()
-            cueKin = cue["kin"]  # type or kind of cue
+            try:
+                msgs = list(self._processCue(cue, gvrsn=gvrsn, version=version, kind=kind))
+            except Exception as ex:  # one bad cue must not end the caller's service loop
+                logger.error("%s dropped cue kin=%s: %s: %s", self.pre,
+                             cue.get("kin"), type(ex).__name__, ex)
+                logger.debug("dropped cue traceback", exc_info=True)
+                continue
+            yield from msgs
 
-            if cueKin in ("receipt",):  # cue to receipt a received event from other pre
-                cuedSerder = cue["serder"]  # Serder of received event for other pre
-                cuedKed = cuedSerder.ked
-                cuedPrefixer = Prefixer(qb64=cuedKed["i"])
-                logger.info("%s got cue: kin=%s%s", self.pre, cueKin,
-                            cuedSerder.said)
-                logger.debug(f"event=\n{cuedSerder.pretty()}\n")
 
-                if cuedKed["t"] == Ilks.icp:
-                    dgkey = dgKey(self.pre, self.iserder.said)
+    def _processCue(self, cue, gvrsn, version, kind):
+        """Yield each message that answers one cue.
 
-                    # decide if need to send our inception before sending receipt
-                    # to remote pre of receipted event so it can process our key state
-                    # to verify local signatures on our receipt. Need to send
-                    # our inception if we do not have a receipt from receiver of
-                    # our inception so we believe other pre cannot verify signs.
-                    found = False
-                    if cuedPrefixer.transferable:  # find if have rct from other pre for own icp
-                        #for sprefixer, snumber, sdiger, siger in self.db.vrcs.getIter(dgkey):
-                            #if sprefixer.qb64 == cuedKed["i"]:
-                                #found = True  # yes so don't send own inception
+        Parameters are those of processCuesIter, which drops a cue that raises."""
+        msgs = bytearray()
+        cueKin = cue["kin"]  # type or kind of cue
 
-                        # vrcsNew as prelimary replace above
-                        topkeys = (self.pre, self.iserder.said)
-                        for keys, siger in self.db.vrcs.getTopItemIter(keys=topkeys):
-                            epre, edig, rpre, rsnh, rdig = keys  # expand keys tuple
-                            if rpre == cuedKed["i"]:
-                                found = True  # yes so don't pre-send own inception
-                                break
+        if cueKin in ("receipt",):  # cue to receipt a received event from other pre
+            cuedSerder = cue["serder"]  # Serder of received event for other pre
+            cuedKed = cuedSerder.ked
+            cuedPrefixer = Prefixer(qb64=cuedKed["i"])
+            logger.info("%s got cue: kin=%s%s", self.pre, cueKin,
+                        cuedSerder.said)
+            logger.debug(f"event=\n{cuedSerder.pretty()}\n")
 
-                    else:  # find if already rcts of own icp
-                        for prefixer, cigar in self.db.rcts.getIter(dgkey):
-                            if prefixer.qb64.startswith(cuedKed["i"]):
-                                found = True  # yes so don't send own inception
-                                break
+            if cuedKed["t"] == Ilks.icp:
+                dgkey = dgKey(self.pre, self.iserder.said)
 
-                    if not found:  # no receipt from remote so send own inception
-                        # no vrcs or rct of own icp from remote so send own inception
-                        msgs.extend(self.msgOwnInception(framed=True,
-                                                         gvrsn=cuedSerder.pvrsn))
+                # decide if need to send our inception before sending receipt
+                # to remote pre of receipted event so it can process our key state
+                # to verify local signatures on our receipt. Need to send
+                # our inception if we do not have a receipt from receiver of
+                # our inception so we believe other pre cannot verify signs.
+                found = False
+                if cuedPrefixer.transferable:  # find if have rct from other pre for own icp
+                    #for sprefixer, snumber, sdiger, siger in self.db.vrcs.getIter(dgkey):
+                        #if sprefixer.qb64 == cuedKed["i"]:
+                            #found = True  # yes so don't send own inception
 
-                msgs.extend(self.receipt(cuedSerder, framed=True,
-                                         gvrsn=cuedSerder.pvrsn,
-                                         version=cuedSerder.pvrsn,
-                                         kind=cuedSerder.kind))
-                yield msgs
+                    # vrcsNew as prelimary replace above
+                    topkeys = (self.pre, self.iserder.said)
+                    for keys, siger in self.db.vrcs.getTopItemIter(keys=topkeys):
+                        epre, edig, rpre, rsnh, rdig = keys  # expand keys tuple
+                        if rpre == cuedKed["i"]:
+                            found = True  # yes so don't pre-send own inception
+                            break
 
-            elif cueKin in ("replay",):
-                msgs = cue["msgs"]
-                yield msgs
+                else:  # find if already rcts of own icp
+                    for prefixer, cigar in self.db.rcts.getIter(dgkey):
+                        if prefixer.qb64.startswith(cuedKed["i"]):
+                            found = True  # yes so don't send own inception
+                            break
 
-            elif cueKin in ("reply",):
-                data = cue["data"]
-                route = cue["route"]
-                msg = self.reply(data=data, route=route,
-                                 gvrsn=gvrsn, version=version, kind=kind)
-                yield msg
+                if not found:  # no receipt from remote so send own inception
+                    # no vrcs or rct of own icp from remote so send own inception
+                    msgs.extend(self.msgOwnInception(framed=True,
+                                                     gvrsn=cuedSerder.pvrsn))
 
-            elif cueKin in ("witness",):  # cue to witness a received event, own pre must be a witness
-                cuedSerder = cue["serder"]
-                logger.info("%s got cue: kin=%s %s", self.pre, cueKin,
-                            cuedSerder.said)
-                logger.debug(f"event=\n{cuedSerder.pretty()}\n")
-                msgs.extend(self.witness(cuedSerder, framed=True,
-                                         gvrsn=gvrsn, version=version,
-                                         kind=kind))
-                yield msgs
+            msgs.extend(self.receipt(cuedSerder, framed=True,
+                                     gvrsn=cuedSerder.pvrsn,
+                                     version=cuedSerder.pvrsn,
+                                     kind=cuedSerder.kind))
+            yield msgs
 
-            elif cueKin in ("query",):  # cue to send a query message
-                pre = cue["pre"]
-                src = cue["src"]
-                route = cue.get("route")
-                query = cue.get("query")
-                kwa = dict()
-                if route is not None:
-                    kwa["route"] = route
-                msg = self.query(pre=pre, src=src, query=query,
-                                 gvrsn=gvrsn, version=version, kind=kind,
-                                 **kwa)
-                yield msg
+        elif cueKin in ("replay",):
+            yield bytearray().join(cue["msgs"])
 
-            elif cueKin in ("notice",):  # cue to notify of new own event accepted into KEL
-                cuedSerder = cue["serder"]
-                logger.info("%s got cue: kin=%s %s", self.pre, cueKin,
-                            cuedSerder.said)
-                logger.debug(f"event=\n{cuedSerder.pretty()}\n")
+        elif cueKin in ("reply",):  # cue to sign and send a reply built for own pre
+            serder = cue["serder"]
+            if cue["src"] != self.pre:  # only src can sign its own answer
+                logger.info("%s skipped reply cue for src=%s said=%s", self.pre,
+                            cue["src"], serder.said)
+                return
+            yield self.endorse(serder, gvrsn=serder.pvrsn)
 
-            elif cueKin in ("noticeBadCloneFN",):  # cue to notify of bad cloned first seen ordinal
-                cuedSerder = cue["serder"]
-                fn = cue["fn"]
-                firner = cue["firner"]
-                dater = cue["dater"]
-                logger.error("%s got cue: kin=%s %s mismatch fn=%s expected=%s at %s",
-                             self.pre, cueKin, cuedSerder.said, fn, firner.sn,
-                             dater.dts)
-                logger.debug(f"event=\n{cuedSerder.pretty()}\n")
+        elif cueKin in ("witness",):  # cue to witness a received event, own pre must be a witness
+            cuedSerder = cue["serder"]
+            logger.info("%s got cue: kin=%s %s", self.pre, cueKin,
+                        cuedSerder.said)
+            logger.debug(f"event=\n{cuedSerder.pretty()}\n")
+            msgs.extend(self.witness(cuedSerder, framed=True,
+                                     gvrsn=gvrsn, version=version,
+                                     kind=kind))
+            yield msgs
 
-            # ToDo XXXX cue for kin = "approveDelegation" own is delegator
-            # ToDo XXXX cue for kin = "psUnescrow"
-            # ToDo XXXX cue for kin=""remoteMemberedSig""
+        elif cueKin in ("query",):  # cue to ask src for events of pre
+            q = cue["q"]  # named as the parameters of WitnessInquisitor.query
+            pre = q.get("pre")
+            src = q.get("src")
+            if pre is None or src is None:  # escrows cue what is missing, not who has it
+                logger.info("%s skipped query cue without pre or src: %s", self.pre, q)
+                return
+            labels = dict(sn="s", fn="fn", anchor="a")
+            query = {label: q[name] for name, label in labels.items() if name in q}
+            yield self.query(pre=pre, src=src, query=query,
+                             route=q.get("r", "logs"),
+                             gvrsn=gvrsn, version=version, kind=kind)
 
-            elif cueKin in ("keyStateSaved",):  # cue to notify that key state has been saved
-                ksn = cue["ksn"]
-                logger.info("%s got cue: kin=%s for aid=%s at sn=%s",
-                            self.pre, cueKin, ksn.get("i"), ksn.get("s"))
+        elif cueKin in ("notice",):  # cue to notify of new own event accepted into KEL
+            cuedSerder = cue["serder"]
+            logger.info("%s got cue: kin=%s %s", self.pre, cueKin,
+                        cuedSerder.said)
+            logger.debug(f"event=\n{cuedSerder.pretty()}\n")
 
-            elif cueKin in ("stream",):  # cue to notify of a query stream request
-                cuedSerder = cue["serder"]
-                pre = cue["pre"]
-                src = cue["src"]
-                topics = cue["topics"]
-                logger.info("%s got cue: kin=%s for pre=%s src=%s topics=%s",
-                            self.pre, cueKin, pre, src, topics)
-                logger.debug(f"event=\n{cuedSerder.pretty()}\n")
+        elif cueKin in ("noticeBadCloneFN",):  # cue to notify of bad cloned first seen ordinal
+            cuedSerder = cue["serder"]
+            fn = cue["fn"]
+            firner = cue["firner"]
+            dater = cue["dater"]
+            logger.error("%s got cue: kin=%s %s mismatch fn=%s expected=%s at %s",
+                         self.pre, cueKin, cuedSerder.said, fn, firner.sn,
+                         dater.dts)
+            logger.debug(f"event=\n{cuedSerder.pretty()}\n")
 
-            elif cueKin in ("invalid",):  # cue to notify of an invalid query message
-                cuedSerder = cue["serder"]
-                logger.error("%s got cue: kin=%s %s",
-                             self.pre, cueKin, cuedSerder.said)
-                logger.debug(f"event=\n{cuedSerder.pretty()}\n")
+        # ToDo XXXX cue for kin = "approveDelegation" own is delegator
+        # ToDo XXXX cue for kin = "psUnescrow"
+        # ToDo XXXX cue for kin=""remoteMemberedSig""
+
+        elif cueKin in ("keyStateSaved",):  # cue to notify that key state has been saved
+            ksn = cue["ksn"]
+            logger.info("%s got cue: kin=%s for aid=%s at sn=%s",
+                        self.pre, cueKin, ksn.get("i"), ksn.get("s"))
+
+        elif cueKin in ("stream",):  # cue to notify of a query stream request
+            cuedSerder = cue["serder"]
+            pre = cue["pre"]
+            src = cue["src"]
+            topics = cue["topics"]
+            logger.info("%s got cue: kin=%s for pre=%s src=%s topics=%s",
+                        self.pre, cueKin, pre, src, topics)
+            logger.debug(f"event=\n{cuedSerder.pretty()}\n")
+
+        elif cueKin in ("invalid",):  # cue to notify of an invalid query message
+            cuedSerder = cue["serder"]
+            logger.error("%s got cue: kin=%s %s",
+                         self.pre, cueKin, cuedSerder.said)
+            logger.debug(f"event=\n{cuedSerder.pretty()}\n")
 
     def witnesser(self):
         return True
