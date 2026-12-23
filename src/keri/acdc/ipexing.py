@@ -30,6 +30,7 @@ from ..core import (Aggor, BlindState, Blinder, BoundState, Counter,
                     Codens, Diger, GenDex, Number, Pather, Prefixer, Parser,
                     Saider, SealEvent, SealSource, SerderACDC, Serdery,
                     Texter, exchange, exchept, messagize)
+from ..peer.exchanging import verify as verifyExchange
 from ..peer.exchanging import (cloneMessage, loadParsedNestedSubstreams,
                                verifyAttachments)
 from ..recording import ExchangeRegistryStateRecord
@@ -1147,6 +1148,21 @@ class IpexHandler:
 
         return nodes
 
+    def _pendingPrior(self, dig):
+        """Return an authenticated Grant that still waits for its issuance, or None.
+
+        Its recipient may refuse it before any registry state is shared, so a
+        Spurn is the one reply that needs no accepted Grant.
+        """
+        grant = self.hby.db.epse.get(keys=(dig,))
+        if grant is None or grant.ked.get("r") != "/ipex/grant":
+            return None
+        try:
+            verifyExchange(self.hby, grant)
+        except KeriError:
+            return None  # The stored signatures do not prove that its sender made it.
+        return grant
+
     def _verifyReplyChain(self, verb, serder, dig, *, retained=False):
         """Validate the prior-link rules for a reply inside an IPEX thread.
 
@@ -1161,6 +1177,8 @@ class IpexHandler:
                 does not duplicate an existing response; otherwise None.
         """
         pserder, _ = cloneMessage(self.hby, said=dig)
+        if pserder is None and verb == Ipex.spurn:
+            pserder = self._pendingPrior(dig)
         if pserder is None:
             return None
 
@@ -2185,6 +2203,9 @@ class IpexHandler:
             None
         """
         attrs = serder.ked["a"]
+        if serder.ked["r"] == "/ipex/spurn":
+            # The round is over, so a DH query held for it is of no use.
+            self.hby.db.dhqs.trim(keys=(serder.pre, serder.ked["x"], ""))
         self.notifier.add(attrs=dict(
             r=f"/{serder.ilk}{serder.ked['r']}",
             d=serder.said,

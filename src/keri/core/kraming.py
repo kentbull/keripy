@@ -747,7 +747,7 @@ class Kramer:
             stale_tsgs=stale_tsgs)
 
     @staticmethod
-    def _signedOnlyByUnseenKeys(senderId, kever, kwa):
+    def signedOnlyByUnseenKeys(senderId, kever, kwa):
         """Report whether every sender signature names an event we do not have.
 
         Such a message can be neither verified nor refused until the sender's
@@ -1071,7 +1071,7 @@ class Kramer:
             if not kwa.get(name):
                 kwa.pop(name, None)
 
-    def intake(self, serder, kwa=None, *, persist=True):
+    def intake(self, serder, kwa=None, *, persist=True, window=None):
         """Process message through KRAM denial and cache logic.
 
         Parameters:
@@ -1080,6 +1080,8 @@ class Kramer:
                 when KRAM normalizes seals or signature groups.
             persist (bool): False checks one ``qry`` or ``rpy`` without
                 storing a replay marker or partial signatures (see ``kramit``).
+            window (tuple | None): replaces the lag part of the date check of a
+                message that is not stored (see ``kramit``).
         """
         if kwa is None:
             kwa = {}
@@ -1090,7 +1092,7 @@ class Kramer:
                     return serder
             if persist:
                 return self.kramit(serder, kwa)
-            return self.kramit(serder, kwa, persist=False)
+            return self.kramit(serder, kwa, persist=False, window=window)
         return serder  # KRAM disabled for all messages return message for further processing
 
 
@@ -1209,7 +1211,22 @@ class Kramer:
         return (helping.fromIso8601(cache.mdt)
                 + datetime.timedelta(milliseconds=cache.d + cache.ml))
 
-    def kramit(self, msg, kwa=None, *, persist=True):
+    @staticmethod
+    def insideWindow(stamp, window, now, drift):
+        """Report whether a message is dated inside an application's own window.
+
+        Parameters:
+            stamp (str): ISO-8601 date of the message
+            window (tuple): (start, end) datetimes; start is inside, end is not
+            now (float): receiver time in ms
+            drift (int): how far in ms the date may be ahead of receiver time
+        """
+        start, end = window
+        date = helping.fromIso8601(stamp)
+        ahead = date.timestamp() * 1000 > now + drift
+        return start <= date < end and not ahead
+
+    def kramit(self, msg, kwa=None, *, persist=True, window=None):
         """Core KRAM processing logic.
 
         Implements timeliness cache checking, auth type detection,
@@ -1227,6 +1244,10 @@ class Kramer:
             persist (bool): False is for the ``qry`` and ``rpy`` of an
                 application route. Repeats are then left to that application,
                 and one delivery must carry the complete signature threshold.
+            window (tuple | None): (start, end) datetimes that the owner of an
+                application route gives for this message when ``persist`` is
+                False. The message's date must then be inside them, instead of
+                inside the short or long lag. Every other check still runs.
 
         Returns:
             SerderKERI: the message if it passes KRAM
@@ -1246,6 +1267,8 @@ class Kramer:
         msgType = msg.ilk
         if not persist and msgType not in (Ilks.qry, Ilks.rpy):
             raise KramError("KRAM without storage requires a query or reply")
+        if persist and window is not None:
+            raise KramError("a stored message keeps KRAM's own window")
         msgId = msg.said
         route = msg.route
         mdts = msg.stamp
@@ -1409,7 +1432,10 @@ class Kramer:
 
                 rdt = helping.fromIso8601(
                     helping.nowIso8601()).timestamp() * 1000  # ms
-                if not persist:
+                if window is not None:
+                    if not self.insideWindow(mdts, window, rdt, cacheTypeRecord.d):
+                        return None
+                elif not persist:
                     # A stale message must not make us fetch KEL events. The long
                     # lag is the widest bound; the exact one is checked below.
                     if not (rdt - cacheTypeRecord.d - cacheTypeRecord.ll
@@ -1453,11 +1479,12 @@ class Kramer:
                 # Timeliness check (millisecond units)
                 # We can check timeliness here because we perform this for all auth types and the only difference is
                 # the value of ml based on the auth type.
-                if not (rdt - d - ml) <= mdt <= (rdt + d):
+                timely = window is not None or (rdt - d - ml) <= mdt <= (rdt + d)
+                if not timely:
                     return None  # outside timeliness window
 
                 if (not persist and authType != AuthTypes.AttachedSealReference
-                        and self._signedOnlyByUnseenKeys(senderId, kever, kwa)):
+                        and self.signedOnlyByUnseenKeys(senderId, kever, kwa)):
                     sn = kever.sn + 1  # only the next event, never a distant claim
                     error = MissingSenderKeyStateError(
                         f"Sender KEL unavailable for {senderId} at sn={sn}")

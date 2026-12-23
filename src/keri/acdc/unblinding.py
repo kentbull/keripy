@@ -355,6 +355,14 @@ class Unblind:
                 selected[regid] = list(reversed(suffix))
         return selected, list(openings.values())
 
+    def window(self, serder):
+        """Return None: KRAM's own window applies to unblind queries and replies."""
+        return None
+
+    def holdUnread(self, serder, kwa):
+        """Return False: KRAM reads every unblind query, and asks for missing key events."""
+        return False
+
     def _deferQuery(self, serder, attachments):
         """Retain a scoped public request without importing events or disclosing proofs."""
         from ..help import helping

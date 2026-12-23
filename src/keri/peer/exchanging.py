@@ -22,6 +22,7 @@ from ..core import (Counter, Pather, Dater, Diger, Number,
                     messagize,
                     verifySigs)
 from ..help import helping
+from ..recording import DhkeRoundRecord
 
 ExchangeMessageTimeWindow = timedelta(seconds=300)
 
@@ -469,6 +470,10 @@ class Exchanger:
             # Registry-backed IPEX grants may arrive before the disclosee has
             # fetched the issuer's TEL history from observers. Keep those
             # messages in exchange escrow and cue the app to fetch proof data.
+            if not self._claimRound(serder, nests):
+                logger.info("Refused Grant said=%s: it can have no DH round here",
+                            serder.said)
+                return False
             if self.escrowPSEvent(serder=serder, tsgs=tsgs, pathed=ptds,
                                   cigars=cigars, sourceSeals=sourceSeals,
                                   nests=nests):
@@ -587,6 +592,50 @@ class Exchanger:
         if dater is self.hby.db.emsd and schemaPending:
             return
         dater.rem(keys=(dig,))
+
+    @staticmethod
+    def _leavesRegistryToDh(grant, nests):
+        """Report whether a Grant leaves a credential's registry update to a DH round.
+
+        True for a nested credential that the Grant's sender issues to its
+        recipient without an opening. The Grant alone tells, so this does not
+        depend on which registry events have arrived.
+        """
+        for nest in nests or []:
+            nest = nest if isinstance(nest, dict) else vars(nest)
+            acdc = nest["serder"]
+            betweenParties = (acdc.sad.get("rd") and acdc.israid == grant.pre
+                              and acdc.iseaid == grant.ked.get("ri"))
+            opened = nest.get("bsqs") or nest.get("bsss")
+            if betweenParties and not opened:
+                return True
+        return False
+
+    def _claimRound(self, serder, nests):
+        """Give an authenticated Grant the DH round of its exchange, if none has it.
+
+        Two Grants may answer one Apply or Agree and so share the exchange ID
+        that names the one DH query and the one reply. The first Grant keeps
+        the round, also after the round ended. Returns False when another
+        Grant has the round of a local party, or when no party is local. The
+        caller then stores nothing.
+        """
+        deadline = self.exchangeDeadline(serder)
+        if deadline is None or not self._leavesRegistryToDh(serder, nests):
+            return True  # No DH round can run under this message.
+        xid = serder.said if serder.ilk == Ilks.xip else serder.ked["x"]
+        rounds = self.hby.db.dhrd
+        local = [aid for aid in (serder.pre, serder.ked.get("ri")) if aid in self.hby.habs]
+        if not local:
+            return False  # Nobody here can run or end this round.
+        owners = {aid: rounds.get(keys=(aid, xid)) for aid in local}
+        if any(owner is not None and owner.grant != serder.said for owner in owners.values()):
+            return False
+        for aid, owner in owners.items():
+            if owner is None:
+                rounds.put(keys=(aid, xid), val=DhkeRoundRecord(
+                    grant=serder.said, due=helping.toIso8601(deadline)))
+        return True
 
     def exchangeDeadline(self, serder):
         """Return the original authenticated v2 Grant deadline, without writes.

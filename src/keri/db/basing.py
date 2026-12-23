@@ -24,7 +24,7 @@ from ..recording import (KeyStateRecord, EventSourceRecord,
                          HabitatRecord, TopicsRecord,
                          OobiRecord, EndpointRecord,
                          LocationRecord, ObservedRecord,
-                         CacheTypeRecord, TxnMsgCacheRecord,
+                         CacheTypeRecord, DhkeRoundRecord, HeldQueryRecord, TxnMsgCacheRecord,
                          MsgCacheRecord, WellKnownAuthN,
                          ExchangeRegistryStateRecord)
 
@@ -779,6 +779,16 @@ class Baser(LMDBer):
             datetimes, drift, and lag values.
             subkey 'tmsc.'
 
+        .dhqs is named subDB instance of Komer (schema=HeldQueryRecord) for IPEX
+            DH queries that wait for local consent. Maps (local AID, XID, digest)
+            to one query. Like the pending Grant it names, it is not kept by clean.
+            subkey 'dhqs.'
+
+        .dhrd is named subDB instance of Komer (schema=DhkeRoundRecord) for IPEX
+            DH rounds. Maps (local AID, XID) to the Grant that owns the round and
+            to the one reply this side made. Not kept by clean either.
+            subkey 'dhrd.'
+
         .kramXDT is named subDB instance of CesrSuber (klas=Dater) for
             KRAM transaction opener datetimes. Maps XID to the opener datetime
             that defines the thread's exchange window across all senders.
@@ -1363,6 +1373,12 @@ class Baser(LMDBer):
         # KRAM transactioned message cache — key: (AID, XID, MID), value: datetimes, drift, lags
         self.kramTMSC = koming.Komer(db=self, subkey='tmsc.',
                                  klas=TxnMsgCacheRecord)
+
+        # IPEX DH queries held until local consent, keyed (local AID, XID, digest)
+        self.dhqs = koming.Komer(db=self, subkey='dhqs.', klas=HeldQueryRecord)
+
+        # IPEX DH rounds, one per (local AID, XID)
+        self.dhrd = koming.Komer(db=self, subkey='dhrd.', klas=DhkeRoundRecord)
 
         # KRAM transaction opener datetime — key: XID, value: opener datetime
         self.kramXDT = subing.CesrSuber(db=self, subkey='xdt.', klas=coring.Dater)

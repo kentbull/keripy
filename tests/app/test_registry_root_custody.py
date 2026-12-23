@@ -161,3 +161,22 @@ def test_update_aeid_still_allows_removal_without_registry_roots():
         assert manager.aeid == ''
         assert manager.encrypter is manager.decrypter is None
         assert manager.salt == salt
+
+
+def test_dh_private_keys_are_encrypted_and_follow_a_new_keeper_key():
+    private, xid = b'P' * 32, Diger(ser=b'exchange').qb64
+    with openKS() as keeper:
+        with pytest.raises(AuthError):
+            Manager(ks=keeper).pinDhKeys(AID, xid, {REGISTRY: private})
+    with openKS() as keeper:
+        manager = encrypted_manager(keeper)
+        manager.pinDhKeys(AID, xid, {REGISTRY: private})
+        cipher = keeper.dhks.get((AID, xid, REGISTRY))
+        assert cipher.code == MtrDex.X25519_Cipher_Seed and private not in cipher.raw
+        with pytest.raises(AuthError):
+            manager.updateAeid('', '')
+        manager.updateAeid(NEW.verfer.qb64, NEW.qb64)
+        assert keeper.dhks.get((AID, xid, REGISTRY)).qb64 != cipher.qb64
+        assert manager.getDhKeys(AID, xid) == {REGISTRY: private}
+        manager.remDhKeys(AID, xid)
+        assert manager.getDhKeys(AID, xid) == {}

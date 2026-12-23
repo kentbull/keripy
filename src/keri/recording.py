@@ -520,6 +520,47 @@ class MsgCacheRecord:
 
 
 @dataclass
+class HeldQueryRecord:
+    """One peer's IPEX DH query that waits for local consent to its Grant.
+
+    Keyed by (local AID, exchange ID, digest of msg) in the dhqs. database.
+
+    Attributes:
+        msg (str): the query with its signatures, as one nested CESR stream
+        unread (bool): True means it is signed by sender keys not seen here yet,
+            so nothing in it is authenticated
+        replacements (int): how many queries this one and its forerunners replaced
+    """
+    msg: str = ''
+    unread: bool = False
+    replacements: int = 0
+
+
+@dataclass
+class DhkeRoundRecord:
+    """The IPEX DH round of one local party in one exchange.
+
+    Keyed by (local AID, exchange ID) in the dhrd. database. The first pending
+    Grant of the exchange owns the round for good.
+
+    Attributes:
+        grant (str): SAID of the Grant that owns the round
+        due (str): ISO-8601 exchange deadline of that Grant
+        reply (str): the one signed reply of an individual; only this says that
+            this side already replied
+        queries (list): the accepted queries that the reply answers, oldest first
+        replacements (int): how many queries replaced the first one
+        proposal (str): SAID of the only reply a local group may sign
+    """
+    grant: str = ''
+    due: str = ''
+    reply: str = ''
+    queries: list[str] = field(default_factory=list)
+    replacements: int = 0
+    proposal: str = ''
+
+
+@dataclass
 class TxnMsgCacheRecord:
     """Transactioned message cache entry for KRAM timeliness caching.
 

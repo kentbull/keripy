@@ -1,6 +1,5 @@
 """Explicit member consent for one fresh group issuance, through verified Admit."""
 import json
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -217,7 +216,6 @@ class GroupIssuance:
             owner.record(initial, initial=True)
             yield from owner.send(initial, self.recipient)
             yield from self.broadcastQuery(owner.dh.start(self.grant.said))
-        query, destination, retryAt = None, None, None
         while not self.lead or not owner.dh.complete(self.xid):
             owner.check()
             for member, (packet, child) in list(self.pending.items()):
@@ -248,19 +246,9 @@ class GroupIssuance:
                     # Kept for runtimes such as Locksmith; no BUP exists yet, so
                     # this command sends root copies directly once issuance completes.
                     continue
-                if cue['kin'] == 'query':
-                    # Only own full-threshold intake emits this cue. A proposal
-                    # or member contribution must never become a peer retry.
-                    query, destination = cue['msg'], cue['dest']
-                    yield from owner.send(query, destination)
-                    retryAt = time.monotonic() + 1.0
-                else:
-                    yield from owner.send(cue['msg'], cue['dest'])
-            if (query is not None and time.monotonic() >= retryAt
-                    and not owner.dh.complete(self.xid)):
-                owner.check()
-                yield from owner.send(query, destination)
-                retryAt = time.monotonic() + 1.0
+                # A 'query' cue holds the full threshold query, first or repeated.
+                # A proposal or member contribution never goes to the peer.
+                yield from owner.send(cue['msg'], cue['dest'])
             yield from owner.settle()
         _, event = Registrar(owner.rgy).issue(self.registry, acdc=self.body,
             salt=owner.hab.mgr.getRegistryRoot(owner.hab.pre, self.registry.regk).qb64)
