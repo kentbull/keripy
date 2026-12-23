@@ -152,6 +152,34 @@ def test_real_bup_join_after_reopen_uses_two_of_three(monkeypatch, rotate, answe
                 approval.close()
 
 
+@pytest.mark.parametrize('salts', [None, ['1AAH' + 'A' * 96, '1AAH' + 'B' * 96]],
+                         ids=['no-salts', 'salts'])
+def test_bup_join_carries_on_proposed_salts(monkeypatch, salts):
+    with participant_stores(temp=False, base=f'r06b-{uuid4().hex}') as (hbys, groups, rgys):
+        rip, _ = accept_rip(hbys, groups, rgys)
+        bup, anchor = proposal(hbys, groups, rip)
+        kel = SerderKERI(raw=anchor)
+        tel = messagize(bup, bonds=SealSource(s=kel.snh, d=kel.said), gvrsn=Vrsn_2_0)
+        kwa = dict(salts=salts) if salts is not None else {}
+        wrapper, atc = multisigBupExn(groups[0], tel, anchor, rgy=rgys[0], **kwa)
+        notifier, _, receiver = processors(hbys[1], rgys[1])
+        receiver.parse(ims=bytearray(wrapper.raw + atc))
+        attrs = next(notifier.noter.notes.getTopItemIter())[1].attrs
+        notifier.noter.close()
+        with restart_join(hbys[1], rgys[1]) as joined:
+            monkeypatch.setattr('builtins.input', lambda prompt: 'y')
+            approval = joined.bup(attrs)
+            next(approval)
+            expected = dict(gid=groups[0].pre, tel=bup.said, anc=kel.said)
+            if salts is not None:
+                expected['salts'] = salts
+            assert joined.postman.evts
+            for evt in joined.postman.evts:
+                assert evt['serder'].pre == groups[1].mhab.pre
+                assert evt['serder'].sad['a'] == expected
+            approval.close()
+
+
 @pytest.mark.parametrize('fault', ['missing-RIP', 'stored-RIP', 'foreign-RIP', 'prior', 'ordinal',
                                    'sender', 'commitment', 'source', 'seal'])
 def test_bup_refuses_before_replay_or_signing(fault):
