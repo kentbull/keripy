@@ -149,6 +149,15 @@ def root(side, setup):
     return side.hab.mgr.getRegistryRoot(side.hab.pre, setup.registry.regk)
 
 
+def approveReply(custodian, xid):
+    """Approve the reply the custodian holds, as its host does, and return the signed proposal."""
+    asked = custodian.dh.cues.popleft()
+    assert asked['kin'] == 'propose'
+    proposal = custodian.dh.propose(xid, asked['said'])
+    assert custodian.dh.cues.popleft() == dict(kin='sign', dest=custodian.hab.pre, msg=proposal)
+    return proposal
+
+
 def exchange(setup):
     issuers, issuees = setup.issuers, setup.issuees
     left, right = issuers[setup.lead], issuees[setup.lead]
@@ -172,15 +181,14 @@ def exchange(setup):
     # Every issuee member, not only the custodian, holds the authenticated query.
     assert all(side.dh.peerQueried(setup.xid) for side in issuees)
     assert all(root(side, setup) is None for side in setup.members)
-    proposal = right.dh.cues.popleft()
-    assert proposal['kin'] == 'sign'
+    proposal = approveReply(right, setup.xid)
     receive(right, query)  # The peer resends while our members are still signing.
     assert not right.dh.cues
     voter = issuees[setup.lead + 1]
-    other = voter.dh.contribute(setup.xid, proposal['msg'])
+    other = voter.dh.contribute(setup.xid, proposal)
     for side in (right, voter):
-        receive(side, proposal['msg'])
-        receive(side, proposal['msg'])
+        receive(side, proposal)
+        receive(side, proposal)
         assert root(side, setup) is None
         receive(side, other)
     response = next(cue for cue in right.dh.cues if cue['kin'] == 'reply')['msg']
@@ -223,7 +231,7 @@ def test_group_query_repeats_and_the_custodian_repeats_the_reply(fakeHelpingCloc
         custodian, member = h.issuees
         for side in h.issuees:
             receive(side, query['msg'])
-        proposal = custodian.dh.cues.popleft()['msg']
+        proposal = approveReply(custodian, h.xid)
         contribution = member.dh.contribute(h.xid, proposal)
         for side in h.issuees:
             receive(side, proposal)
@@ -252,13 +260,12 @@ def test_group_takes_a_replacement_query_without_a_second_proposal(fakeHelpingCl
         second = SerderKERI(sad=sad, makify=True)
         for side in h.issuees:
             receive(side, signed(first, h.issuers))
-        proposal = custodian.dh.cues.popleft()
-        assert proposal['kin'] == 'sign'
+        proposal = approveReply(custodian, h.xid)
         for side in h.issuees:
             receive(side, signed(second, h.issuers))
         assert not custodian.dh.cues
-        contribution = member.dh.contribute(h.xid, proposal['msg'])
-        receive(custodian, proposal['msg'])
+        contribution = member.dh.contribute(h.xid, proposal)
+        receive(custodian, proposal)
         receive(custodian, contribution)
         reply = parsed(next(cue for cue in custodian.dh.cues if cue['kin'] == 'reply')['msg']).serder
         shared = deriveRoot(private, public, reply.sad['a']['pk'][h.registry.regk])
@@ -720,7 +727,7 @@ def test_later_low_order_registry_key_never_partially_retains_group_roots(field)
         receive(issuer, query)
         if field == 'a':
             receive(issuee, query)
-            message = parsed(issuee.dh.cues.popleft()['msg']).serder
+            message = parsed(approveReply(issuee, h.xid)).serder
         sad = deepcopy(message.sad)
         sad[field]['pk'][h.registries[-1].regk] = Matter(raw=bytes(32), code=MtrDex.X25519).qb64
         wire = signed(SerderKERI(sad=sad, makify=True), h.issuers if field == 'q' else h.issuees)
@@ -751,7 +758,7 @@ def test_restarted_lead_cannot_accept_old_threshold_reply():
         query = signed(parsed(proposal).serder, h.issuers)
         receive(issuer, query)
         receive(issuee, query)
-        response = signed(parsed(issuee.dh.cues.popleft()['msg']).serder, h.issuees)
+        response = signed(parsed(approveReply(issuee, h.xid)).serder, h.issuees)
         old = issuer.dh
         issuer.dh = Dhke(issuer.hab, issuer.exc)
         issuer.kvy.qvy = issuer.dh
@@ -909,7 +916,7 @@ def test_a_restarted_group_never_makes_a_second_reply(fakeHelpingClock):
         lead, voter = h.issuees
         for side in h.issuees:
             receive(side, query)
-        proposal = lead.dh.cues.popleft()['msg']
+        proposal = approveReply(lead, h.xid)
         contribution = voter.dh.contribute(h.xid, proposal)
         fakeHelpingClock.advance(seconds=200)
         for side in h.issuees:
@@ -929,6 +936,22 @@ def test_a_restarted_group_never_makes_a_second_reply(fakeHelpingClock):
         assert voter.dh.contribute(h.xid, proposal) == contribution
 
 
+def test_a_restarted_custodian_builds_an_unsigned_reply_anew(fakeHelpingClock):
+    """Nobody signed the held reply, so the keys lost with the process bind nothing."""
+    with groups() as h:
+        lead, voter = h.issuees
+        query = askIssuees(h)
+        first = lead.dh.cues.popleft()
+        assert first['kin'] == 'propose'
+        fakeHelpingClock.advance(seconds=200)
+        restart(lead)
+        approveAgain(h, lead)
+        receive(lead, query)
+        proposal = approveReply(lead, h.xid)
+        assert parsed(proposal).serder.said != first['said']
+        assert voter.dh.contribute(h.xid, proposal)
+
+
 def test_replayed_group_messages_queue_one_copy_between_sends(fakeHelpingClock):
     with groups() as h:
         lead, custodian = h.issuers[0], h.issuees[0]
@@ -938,8 +961,109 @@ def test_replayed_group_messages_queue_one_copy_between_sends(fakeHelpingClock):
         assert [cue['kin'] for cue in lead.dh.cues] == ['query']
         for side in h.issuees:
             receive(side, query)
-        response = signed(parsed(custodian.dh.cues.popleft()['msg']).serder, h.issuees)
+        response = signed(parsed(approveReply(custodian, h.xid)).serder, h.issuees)
         for _ in range(20):
             receive(custodian, response)
             receive(custodian, query)
         assert [cue['kin'] for cue in custodian.dh.cues] == ['replicate', 'reply']
+
+
+def askIssuees(h):
+    """Deliver the issuer group's full query to every holder member, and return it."""
+    query = signed(parsed(h.issuers[0].dh.start(h.grant.said)).serder, h.issuers)
+    for side in h.issuees:
+        receive(side, query)
+    return query
+
+
+def test_custodian_holds_its_reply_unsigned_until_its_host_approves_it():
+    with groups() as h:
+        custodian, member = h.issuees
+        askIssuees(h)
+        op = custodian.dh._operations[h.xid]
+        body = SerderKERI(raw=op['proposal'])
+        assert body.sad['a'] == dict(x=h.xid, pk=op['public'])
+        assert list(custodian.dh.cues) == [
+            dict(kin='propose', dest=custodian.hab.pre, said=body.said, msg=body.raw)]
+        assert op['contribution'] is None and op['reply'] is None
+        assert not member.dh.cues and root(custodian, h) is None
+
+
+def test_approved_group_reply_completes_the_round():
+    with groups() as h:
+        issuer, (custodian, member) = h.issuers[0], h.issuees
+        query = askIssuees(h)
+        receive(issuer, query)
+        asked = custodian.dh.cues.popleft()
+        proposal = custodian.dh.propose(h.xid, asked['said'])
+        assert parsed(proposal).serder.raw == asked['msg']
+        assert proposal == custodian.hab.endorse(SerderKERI(raw=asked['msg']), gvrsn=V2)
+        assert list(custodian.dh.cues) == [dict(kin='sign', dest=custodian.hab.pre, msg=proposal)]
+        contribution = member.dh.contribute(h.xid, proposal)
+        for wire in (proposal, contribution):
+            receive(custodian, wire)
+        response = next(cue for cue in custodian.dh.cues if cue['kin'] == 'reply')
+        receive(issuer, response['msg'])
+        assert root(issuer, h).qb64 == root(custodian, h).qb64
+
+
+def test_only_the_custodian_may_propose_the_exact_held_reply():
+    with groups() as h:
+        custodian, member = h.issuees
+        with pytest.raises(ValidationError, match='no DH proposal'):
+            custodian.dh.propose(h.xid, h.grant.said)  # There is no reply yet.
+        askIssuees(h)
+        said = custodian.dh.cues[0]['said']
+        with pytest.raises(ValidationError, match='no DH proposal'):
+            custodian.dh.propose(h.xid, h.grant.said)
+        with pytest.raises(ValidationError, match='no local approval'):
+            custodian.dh.propose(said, said)
+        with pytest.raises(ValidationError, match='only the frozen DH custodian'):
+            member.dh.propose(h.xid, said)
+        with pytest.raises(ValidationError, match='local group member'):
+            Dhke(custodian.member, custodian.exc).propose(h.xid, said)
+        assert custodian.dh._operations[h.xid]['contribution'] is None
+        assert [cue['kin'] for cue in custodian.dh.cues] == ['propose']
+
+
+@pytest.mark.parametrize('ending', ['abandoned', 'expired'])
+def test_a_held_group_reply_is_not_signed_after_its_grant_ended(ending, fakeHelpingClock):
+    with groups() as h:
+        custodian = h.issuees[0]
+        askIssuees(h)
+        said = custodian.dh.cues.popleft()['said']
+        if ending == 'abandoned':
+            custodian.dh.abandon(h.xid)
+        else:
+            fakeHelpingClock.advance(seconds=301)
+        with pytest.raises(ValidationError, match='terminated or expired'):
+            custodian.dh.propose(h.xid, said)
+        assert not custodian.dh.cues
+
+
+def test_a_second_propose_returns_the_same_signed_bytes():
+    with groups() as h:
+        custodian = h.issuees[0]
+        askIssuees(h)
+        said = custodian.dh.cues[0]['said']
+        proposal = approveReply(custodian, h.xid)
+        assert custodian.dh.propose(h.xid, said) == proposal
+        assert not custodian.dh.cues
+
+
+def test_a_repeated_query_neither_signs_nor_duplicates_the_held_reply():
+    with groups() as h:
+        custodian = h.issuees[0]
+        query = askIssuees(h)
+        (asked,) = custodian.dh.cues
+        for _ in range(3):
+            receive(custodian, query)
+        assert list(custodian.dh.cues) == [asked]
+        # The host drained the cue without answering: the next copy asks again, about the same body.
+        custodian.dh.cues.clear()
+        receive(custodian, query)
+        assert list(custodian.dh.cues) == [asked]
+        assert custodian.dh._operations[h.xid]['contribution'] is None
+        approveReply(custodian, h.xid)
+        receive(custodian, query)
+        assert not custodian.dh.cues

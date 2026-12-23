@@ -47,8 +47,11 @@ kli ipex admit --name holder-member-1 --alias holder-group --version 2.0 \
 # In the other member's process, use its own --name and the same selection.
 ```
 
-The invocation approves only this transaction's v2 DH contributions and one
-matching Admit; it opens no additional consent prompt. Both members remain live.
+Consent to a Grant covers the Grant only. The library signs no group proposal on
+its own: each one waits until the member's host approves it. For the custodian's
+DH reply that is `Dhke.propose`, for another member `Dhke.contribute`. This
+command makes those calls for the person who ran it, only for this transaction's
+v2 DH and one matching Admit, without another prompt. Both members remain live.
 The elected custodian performs DH and retains the encrypted Keeper root. Other
 members verify the original issuer-signed Grant with completed public proofs,
 then sign the custodian's retained Admit bytes. They never finish DH or obtain a
