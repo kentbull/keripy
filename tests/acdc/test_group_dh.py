@@ -193,7 +193,8 @@ def exchange(setup):
         for index, side in enumerate(members):
             private_count = len(side.dh._operations[setup.xid]['private'])
             # Only the issuee's custodian keeps its keys, until a BUP confirms.
-            assert private_count == (members is issuees and index == setup.lead)
+            keeps = members is issuees and index == setup.lead
+            assert private_count == (len(setup.registries) if keeps else 0)
             assert (root(side, setup) is not None) == (index == setup.lead)
 
 
