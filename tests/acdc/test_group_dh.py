@@ -43,7 +43,7 @@ def signed(message, members, *, nests=None):
 
 
 @contextmanager
-def groups(enabled=True, size=2, lead=0, count=1, approve=True, issuerSuite='S1'):
+def groups(enabled=True, size=2, lead=0, count=1, approve=True, issuerSuite='S0'):
     with ExitStack() as stack:
         parties, allmembers = [], []
         for role in ('issuer', 'issuee'):
@@ -187,9 +187,9 @@ def exchange(setup):
     for side in (left, issuers[setup.lead + 1]):
         receive(side, response)
     assert left.dh.complete(setup.xid) and right.dh.complete(setup.xid)
-    # An issuee finds an S0 issuer only when the update opens.
+    # An issuee finds an S1 issuer only when the update opens.
     matching = root(left, setup).qb64 == root(right, setup).qb64
-    assert matching is (left.dh.issuerSuite == 'S1')
+    assert matching is (left.dh.issuerSuite == 'S0')
     for members in (issuers, issuees):
         for index, side in enumerate(members):
             private_count = len(side.dh._operations[setup.xid]['private'])
@@ -263,15 +263,15 @@ def test_group_takes_a_replacement_query_without_a_second_proposal(fakeHelpingCl
         receive(custodian, proposal['msg'])
         receive(custodian, contribution)
         reply = parsed(next(cue for cue in custodian.dh.cues if cue['kin'] == 'reply')['msg']).serder
-        shared = deriveRoot(private, suite='S1', role='issuer', x=h.xid, grant=h.grant.said,
+        shared = deriveRoot(private, suite='S0', role='issuer', x=h.xid, grant=h.grant.said,
             registry=h.registry.regk, issuer=h.issuers[0].hab.pre, issuee=custodian.hab.pre,
             issuer_pk=public, issuee_pk=reply.sad['a']['pk'][h.registry.regk])
         assert root(custodian, h).qb64 == shared.qb64
         assert len(custodian.dh._operations[h.xid]['candidates']) == 2
 
 
-def test_a_group_finds_an_s0_issuer_and_replicates_the_right_root(fakeHelpingClock):
-    with groups(issuerSuite='S0') as h:
+def test_a_group_finds_an_s1_issuer_and_replicates_the_right_root(fakeHelpingClock):
+    with groups(issuerSuite='S1') as h:
         exchange(h)
         issuer, issuee = h.issuers[0], h.issuees[0]
         _, event = h.registrar.issue(h.registry, h.credential, salt=root(issuer, h).qb64)

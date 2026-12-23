@@ -30,7 +30,7 @@ logger = ogler.getLogger()
 # The suites an issuee tries, in this order.
 TriedSuites = ("S0", "S1")
 # The suite an issuer derives under when its host names none.
-DefaultIssuerSuite = "S1"
+DefaultIssuerSuite = "S0"
 # The codes of a peer's public key that each suite takes. S1 takes X25519 keys
 # only, because the key's text is an input of its derivation.
 KeyCodes = dict(S0=(MtrDex.X25519, MtrDex.Ed25519, MtrDex.Ed25519N),
@@ -137,7 +137,8 @@ class Dhke:
     (``Baser.dhqs``), which Grant has the round of an exchange together with the
     one query or reply this side made (``Baser.dhrd``), and an individual's
     private keys, encrypted in the Keeper. An individual goes on after a restart
-    with the same message, and signs its body again if it rotated meanwhile. Every other unfinished operation is process-local.
+    with the same message, and signs its body again if it rotated meanwhile.
+    Every other unfinished operation is process-local.
 
     A local group explicitly names its already elected coordinator event and
     custodian. Only that member generates/derives keys; other members contribute
@@ -667,10 +668,9 @@ class Dhke:
     def _likeliest(op):
         """Return the roots to keep until the issuer's BUP shows its query and suite.
 
-        That is the newest query under the last suite, which is the default of
-        an issuer that makes X25519 keys.
+        That is the newest query under the first suite, which is an issuer's default.
         """
-        *_, roots = op["candidates"][-1].values()
+        roots, *_ = op["candidates"][-1].values()
         return roots
 
     def _retain(self, op, roots):

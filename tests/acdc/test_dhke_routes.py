@@ -31,7 +31,7 @@ UnusableKeys = PeerKeys["refused"]
 
 @contextmanager
 def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_issuer=True,
-            issuerSuite="S1"):
+            issuerSuite="S0"):
     """Two isolated encrypted Haberies; TEL crosses authenticated parser intake."""
     with ExitStack() as stack:
         sides = []
@@ -1365,6 +1365,11 @@ def issue(setup, roots):
     for registry, node, root in zip(setup.registries, setup.nodes, roots):
         _, event = setup.registrar.issue(registry, acdc=node, salt=root.qb64)
         transfer(setup.issuer, setup.issuee, registry, event)
+
+
+def test_an_issuer_derives_under_s0_unless_told_otherwise():
+    with parties() as setup:
+        assert Dhke(setup.issuer.hab, setup.issuer.exc).issuerSuite == "S0"
 
 
 @pytest.mark.parametrize("restarted", [False, True])
