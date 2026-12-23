@@ -481,6 +481,56 @@ def test_v2_oobi_service_reply_routes_bypass_kram_by_default():
             assert calls == []
 
 
+def test_key_state_notice_that_another_identifier_signs_bypasses_kram():
+    """A witness answers a ksn query with a reply that names the subject as its
+    sender and that the witness signs, so KRAM cannot authenticate the sender."""
+    caches = {"~": [1000, 5000, 60000, 300000, 5000, 60000, 300000]}
+    with (openHby(name="attester", base="test", version=V2) as attesterHby,
+          openHby(name="subject", base="test", version=V2) as subjectHby,
+          openHby(name="asker", base="test", version=V2) as askerHby,
+          openCF(name="kram", base="test") as cf):
+        witness = attesterHby.makeHab(name="witness", transferable=False)
+        subject = subjectHby.makeHab(name="subject", wits=[witness.pre], toad=1)
+        asker = askerHby.makeHab(name="asker")
+        cf.put({"kram": {"enabled": True, "denials": [], "caches": caches}})
+        kvy = Kevery(db=askerHby.db, rvy=askerHby.rvy, lax=False, local=False,
+                     kramer=Kramer(askerHby.db, cf))
+        kvy.registerReplyRoutes(router=askerHby.rtr)
+        psr = Parser(version=V2, kvy=kvy, rvy=askerHby.rvy)
+        inception = subject.msgOwnEvent(sn=0, framed=False, gvrsn=V2)
+        attesterHby.psr.parse(ims=bytearray(inception), framed=False, local=True)
+        receipt = witness.witness(subject.kever.serder, gvrsn=V2)
+        psr.parse(ims=inception + receipt, framed=False)
+        kvy.processEscrows()
+        assert subject.pre in askerHby.kevers
+
+        # The witness's own query processing makes the answer, and its cue signs it.
+        asked = query(pre=asker.pre, route="ksn", query=dict(i=subject.pre, src=witness.pre),
+                      pvrsn=V2, kind=Kinds.json)
+        answerer = Kevery(db=attesterHby.db, lax=False, local=False)
+        answerer.processQuery(asked, source=asker.kever.prefixer, sigers=asker.sign(asked.raw))
+        (answer,) = witness.processCuesIter(answerer.cues)
+        notice = SerderKERI(raw=bytes(answer))
+        assert (notice.route, notice.pre) == (f"/ksn/{witness.pre}", subject.pre)
+
+        psr.parse(ims=bytearray(answer), framed=False)
+        assert askerHby.db.knas.get(keys=(subject.pre, witness.pre)) is not None
+        assert askerHby.db.kramMSGC.get((subject.pre, notice.said)) is None
+
+        # KRAM can authenticate a notice of a subject about itself, so it does.
+        own = reply(route=f"/ksn/{subject.pre}", data=subject.kever.state()._asdict(),
+                    pre=subject.pre, pvrsn=V2, kind=Kinds.json)
+        psr.parse(ims=bytearray(subject.endorse(own, gvrsn=V2)), framed=False)
+        assert askerHby.db.kramMSGC.get((subject.pre, own.said)) is not None
+
+        # Another identifier's signature is still needed, by whoever checks the notice.
+        forged = reply(route=f"/ksn/{witness.pre}", data=subject.kever.state()._asdict(),
+                       pre=subject.pre, pvrsn=V2, kind=Kinds.json)
+        askerHby.db.knas.rem(keys=(subject.pre, witness.pre))
+        psr.parse(ims=bytearray(asker.endorse(forged, gvrsn=V2)), framed=False)
+        assert askerHby.db.knas.get(keys=(subject.pre, witness.pre)) is None
+
+
 def test_v2_registry_root_exchange_bypasses_kram_by_default():
     """Store-and-forward /registry/root copies bypass KRAM; other bare exns do not."""
     enabledCf = {"kram": {"enabled": True, "denials": [], "caches": {}}}

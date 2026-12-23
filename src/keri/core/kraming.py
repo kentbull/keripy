@@ -331,6 +331,23 @@ class Kramer:
         return f"{Verser.verToB64(version=serder.pvrsn)}.{serder.ilk}.{serder.route}"
 
 
+    @staticmethod
+    def attestedByOther(serder):
+        """Report whether another identifier than its sender signs this key state notice.
+
+        A witness, or another attester, answers a ``ksn`` query with a reply on
+        ``/ksn/{attester}`` that names the subject in ``i``. KRAM authenticates
+        ``i``, so it would refuse every such answer. ``Kevery`` verifies the
+        attester's signature instead, and refuses a notice behind the accepted
+        KEL or older than the attester's last one. A subject's notice about
+        itself is authenticated here like any reply.
+        """
+        if serder.ilk != Ilks.rpy:
+            return False
+        parts = (serder.route or "").split("/")
+        isNotice = len(parts) == 3 and parts[1] == "ksn"
+        return isNotice and parts[2] != serder.pre
+
     def _fetchCacheType(self, msgType, route):
         """Fetch the most specific matching cache-type entry (``fetchCacheType``)."""
         return fetchCacheType(self.db, msgType, route)
@@ -1086,6 +1103,8 @@ class Kramer:
         if kwa is None:
             kwa = {}
         if self.enabled:
+            if self.attestedByOther(serder):
+                return serder
             md = self.denial(serder)  # message denial string
             for d in self.denials:
                 if md.startswith(d):
