@@ -3,15 +3,19 @@
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import timedelta
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pysodium
 import pytest
 from hio.base import doing
 
 from keri import Vrsn_2_0 as V2
 from keri.acdc import Regery, Registrar, acdcmap, grant, admit, apply, loadHandlers, spurn
 from keri.acdc import dhking
-from keri.acdc.dhking import Dhke, generateKeyPair
+from keri.acdc.agreeing import peerKey
+from keri.acdc.dhking import Dhke, deriveRoot, generateKeyPair
 from keri.acdc.ipexing import _normalizeNodeStream, _sign
 from keri.app import openCF, openHby
 from keri.core import (Blinder, Codens, Counter, Diger, Kevery, Kramer, Matter, MtrDex,
@@ -20,9 +24,14 @@ from keri.kering import Kinds, AuthError, MissingSignatureError, ValidationError
 from keri.help import helping
 from keri.peer import Exchanger
 
+# The source of these vectors is named in test_agreeing.py.
+PeerKeys = json.loads((Path(__file__).parent / "fixtures" / "dhke-peer-keys.json").read_text())
+UnusableKeys = PeerKeys["refused"]
+
 
 @contextmanager
-def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_issuer=True):
+def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_issuer=True,
+            issuerSuite="S1"):
     """Two isolated encrypted Haberies; TEL crosses authenticated parser intake."""
     with ExitStack() as stack:
         sides = []
@@ -40,7 +49,7 @@ def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_
             cf = stack.enter_context(openCF(name=name, base="test"))
             cf.put({"kram": {"enabled": enabled, "denials": [],
                     "caches": {"~": [1000, 5000, 60000, 300000, 5000, 60000, 300000]}}})
-            dh = Dhke(hab, exc)
+            dh = Dhke(hab, exc, issuerSuite=issuerSuite)
             hby.rtr.addRoute(Dhke.Route, dh, attachments=True)
             kvy = Kevery(db=hby.db, rvy=hby.rvy, exc=exc, qvy=dh,
                          kramer=Kramer(db=hby.db, cf=cf))
@@ -907,7 +916,7 @@ def rotation_fn(rotation):
     return SerderKERI(raw=rotation).sad["s"]
 
 
-@pytest.mark.parametrize("fault", ["forged", "superseded", "outside", "low-order"])
+@pytest.mark.parametrize("fault", ["forged", "superseded", "outside"])
 def test_an_unread_query_is_authenticated_at_consent(fault, fakeHelpingClock):
     with parties(approve_issuee=False) as setup:
         issuer, issuee = setup.issuer, setup.issuee
@@ -915,10 +924,6 @@ def test_an_unread_query_is_authenticated_at_consent(fault, fakeHelpingClock):
         if fault == "outside":
             sad = deepcopy(qry.sad)
             sad["dt"] = "2020-01-01T00:00:00.000000+00:00"
-            qry = SerderKERI(sad=sad, makify=True)
-        elif fault == "low-order":
-            sad = deepcopy(qry.sad)
-            sad["q"]["pk"][setup.registries[0].regk] = Matter(raw=bytes(32), code=MtrDex.X25519).qb64
             qry = SerderKERI(sad=sad, makify=True)
         forged = issuee.hab.sign(qry.raw)
         rotation, wire = rotated(issuer, qry.raw)
@@ -933,6 +938,17 @@ def test_an_unread_query_is_authenticated_at_consent(fault, fakeHelpingClock):
             receive(issuee, issuer.hab.rotate(framed=False, gvrsn=V2))
         issuee.dh.approve(setup.grant.said)
         assert held(issuee) == [] and not issuee.dh.cues and roots(issuee, setup) == [None]
+
+
+@pytest.mark.parametrize("case", [UnusableKeys[0], UnusableKeys[-1]], ids=lambda case: case["name"])
+def test_an_unread_query_with_an_unusable_key_is_not_held(case, fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        sad = deepcopy(SerderKERI(raw=issuer.dh.start(setup.grant.said)).sad)
+        sad["q"]["pk"][setup.registries[0].regk] = case["qb64"]
+        _, wire = rotated(issuer, SerderKERI(sad=sad, makify=True).raw)
+        receive(issuee, wire)
+        assert held(issuee) == [] and keyStateRequests(issuee) == []
 
 
 def test_an_unread_query_never_displaces_a_proven_one(fakeHelpingClock):
@@ -1333,3 +1349,128 @@ def test_a_grant_between_strangers_is_not_kept():
         assert exc.exchangeDeadline(setup.grant) is not None  # KRAM read and accepted it.
         assert hby.db.epse.get((setup.grant.said,)) is None and not exc.cues
         assert list(hby.db.dhrd.getTopItemIter()) == []
+
+
+def issue(setup, roots):
+    """The issuer anchors one update for each credential, made from ``roots``."""
+    for registry, node, root in zip(setup.registries, setup.nodes, roots):
+        _, event = setup.registrar.issue(registry, acdc=node, salt=root.qb64)
+        transfer(setup.issuer, setup.issuee, registry, event)
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("suite", ["S0", "S1"])
+def test_an_issuee_finds_the_suite_of_the_issuer(suite, restarted, fakeHelpingClock):
+    with parties(count=2, issuerSuite=suite) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()["msg"]
+        for message in (stream, response):
+            assert b"S0" not in SerderKERI(raw=message).raw and b"HSalsa20" not in message
+        receive(issuer, response)
+        wanted = [root.qb64 for root in roots(issuer, setup)]
+        if restarted:
+            restart(issuee)
+            issuee.dh.approve(setup.grant.said)
+        issue(setup, roots(issuer, setup))
+        assert issuee.dh.finish(setup.xid) is True and issuer.dh.finish(setup.xid) is True
+        assert [root.qb64 for root in roots(issuee, setup)] == wanted
+        assert issuee.hby.db.exns.get((setup.grant.said,)).raw == setup.grant.raw
+
+
+def test_the_two_suites_give_an_issuer_different_roots():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        receive(issuee, issuer.dh.start(setup.grant.said))
+        (candidate,) = issuee.dh._operations[setup.xid]["candidates"]
+        assert list(candidate) == ["S0", "S1"]
+        registry = setup.registries[0].regk
+        assert candidate["S0"][registry].qb64 != candidate["S1"][registry].qb64
+
+
+def test_an_update_under_no_known_suite_does_not_finish():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        receive(issuee, issuer.dh.start(setup.grant.said))
+        receive(issuer, issuee.dh.cues.popleft()["msg"])
+        issue(setup, [Salter()])
+        with pytest.raises(ValidationError, match="does not open"):
+            issuee.dh.finish(setup.xid)
+
+
+def test_an_unknown_issuer_suite_is_refused():
+    with parties(approve_issuee=False) as setup:
+        with pytest.raises(ValueError, match="S0 or S1"):
+            Dhke(setup.issuer.hab, setup.issuer.exc, issuerSuite="S2")
+
+
+@pytest.mark.parametrize("index", [0, 1], ids=["code D", "code B"])
+def test_an_issuee_answers_an_ed25519_key_of_the_issuer(index, fakeHelpingClock):
+    """An upstream issuer may send its Ed25519 keys, which only S0 takes."""
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        peer, registry = PeerKeys["usable"][0], setup.registries[0].regk
+        sad = deepcopy(SerderKERI(raw=issuer.dh.start(setup.grant.said)).sad)
+        sad["q"]["pk"][registry] = peer["keys"][index]["qb64"]
+        receive(issuee, resign(issuer, SerderKERI(sad=sad, makify=True)))
+        response = SerderKERI(raw=issuee.dh.cues.popleft()["msg"])
+        root = deriveRoot(bytes.fromhex(peer["x25519_private_hex"]), suite="S0", role="issuer",
+                          x=setup.xid, grant=setup.grant.said, registry=registry,
+                          issuer=issuer.hab.pre, issuee=issuee.hab.pre,
+                          issuer_pk=peer["keys"][2]["qb64"],
+                          issuee_pk=response.sad["a"]["pk"][registry])
+        issue(setup, [root])
+        assert issuee.dh.finish(setup.xid) is True
+        assert roots(issuee, setup)[0].qb64 == root.qb64
+
+
+@pytest.mark.parametrize("suite, taken", [("S0", True), ("S1", False)])
+def test_only_an_s0_issuer_takes_an_ed25519_key(suite, taken, fakeHelpingClock):
+    with parties(issuerSuite=suite) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        peer, registry = PeerKeys["usable"][1], setup.registries[0].regk
+        qry = SerderKERI(raw=issuer.dh.start(setup.grant.said))
+        receive(issuee, resign(issuer, qry))
+        response = issuee.dh.cues.popleft()["msg"]
+        sad = deepcopy(SerderKERI(raw=response).sad)
+        sad["a"]["pk"][registry] = peer["keys"][0]["qb64"]
+        receive(issuer, resign(issuee, SerderKERI(sad=sad, makify=True)))
+        assert issuer.dh.peerQueried(setup.xid) is taken
+        if taken:
+            shared = pysodium.crypto_box_beforenm(peerKey(qry.sad["q"]["pk"][registry]).raw,
+                                                  bytes.fromhex(peer["x25519_private_hex"]))
+            assert roots(issuer, setup)[0].raw == shared[:16]
+        else:
+            receive(issuer, response)  # The refused reply did not fix the round.
+            assert issuer.dh.complete(setup.xid)
+
+
+@pytest.mark.parametrize("kind", ["query", "reply"])
+@pytest.mark.parametrize("case", UnusableKeys, ids=lambda case: case["name"])
+def test_a_message_with_an_unusable_key_is_refused(kind, case, fakeHelpingClock):
+    with parties(issuerSuite="S0") as setup:
+        issuer, issuee, registry = setup.issuer, setup.issuee, setup.registries[0].regk
+        stream = issuer.dh.start(setup.grant.said)
+        sender, receiver, field = issuer, issuee, "q"
+        if kind == "reply":
+            receive(issuee, stream)
+            stream = issuee.dh.cues.popleft()["msg"]
+            sender, receiver, field = issuee, issuer, "a"
+        sad = deepcopy(SerderKERI(raw=stream).sad)
+        sad[field]["pk"][registry] = case["qb64"]
+        receive(receiver, resign(sender, SerderKERI(sad=sad, makify=True)))
+        assert not receiver.dh.cues and roots(receiver, setup) == [None]
+        receive(receiver, stream)
+        assert receiver.dh.peerQueried(setup.xid)
+
+
+def test_one_key_in_two_codes_is_not_two_keys():
+    with parties(count=2) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        keys = PeerKeys["usable"][0]["keys"]
+        sad = deepcopy(SerderKERI(raw=issuer.dh.start(setup.grant.said)).sad)
+        for registry, key in zip(setup.registries, (keys[0], keys[2])):
+            sad["q"]["pk"][registry.regk] = key["qb64"]
+        receive(issuee, resign(issuer, SerderKERI(sad=sad, makify=True)))
+        assert not issuee.dh.cues and roots(issuee, setup) == [None, None]
