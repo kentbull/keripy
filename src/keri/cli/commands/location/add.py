@@ -113,7 +113,7 @@ class LocationDoer(doing.DoDoer):
 
             for recp in smids:  # this goes to other participants only as a signaling mechanism
                 exn, atc = multisigRpyExn(ghab=self.hab, rpy=msg,
-                                          version=Vrsn_1_0, kind=Kinds.json)
+                                          version=Vrsn_1_0, gvrsn=parser_version, kind=Kinds.json)
                 self.postman.send(src=self.hab.mhab.pre,
                                   dest=recp,
                                   topic="multisig",
