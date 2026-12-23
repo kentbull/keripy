@@ -348,8 +348,16 @@ class JoinDoer(doing.DoDoer):
         inits = dict()
 
         #original icp
-        embeds = exn.ked['e']
-        oicp = SerderKERI(sad=embeds["icp"])
+        v2 = exn.pvrsn == Vrsn_2_0
+        if v2:
+            if self.rgyV2 is None:
+                raise ConfigurationError('KERI v2 group inception approval requires --version 2.0')
+            children = loadParsedNestedSubstreams(self.hby, said)
+            self.mux.validate(exn, nests=children)
+            oicp = children[0].serder
+        else:
+            embeds = exn.ked['e']
+            oicp = SerderKERI(sad=embeds["icp"])
 
         inits["version"] = oicp.pvrsn
         inits["kind"] = oicp.kind
@@ -400,15 +408,21 @@ class JoinDoer(doing.DoDoer):
                                          smids=ghab.smids,
                                          rmids=ghab.rmids,
                                          icp=icp,
-                                         version=Vrsn_1_0,
+                                         version=Vrsn_2_0 if v2 else Vrsn_1_0,
+                                         gvrsn=Vrsn_2_0 if v2 else None,
                                          kind=oicp.kind)
-            local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + ims),
-                                                    framed=True,
-                                                    processive=False)[0]
-            self.mux.exc.logEvent(serder=local.serder, pathed=local.ptds,
-                                  tsgs=local.tsgs, cigars=local.cigars,
-                                  essrs=local.essrs)
-            self.mux.add(local.serder)
+            if v2:
+                self.psr.parse(ims=bytearray(exn.raw + ims), local=True)
+                if not self.exc.complete(exn.said):
+                    raise ValidationError('KERI v2 inception approval did not authenticate local consent')
+            else:
+                local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + ims),
+                                                        framed=True,
+                                                        processive=False)[0]
+                self.mux.exc.logEvent(serder=local.serder, pathed=local.ptds,
+                                      tsgs=local.tsgs, cigars=local.cigars,
+                                      essrs=local.essrs)
+                self.mux.add(local.serder)
             others = list(oset(smids + (rmids or [])))
 
             others.remove(ghab.mhab.pre)
@@ -418,8 +432,7 @@ class JoinDoer(doing.DoDoer):
                                   dest=recpt,
                                   topic="multisig",
                                   serder=exn,
-                                  attachment=ims,
-                                  gvrsn=exn.pvrsn)
+                                  attachment=ims, stream=v2, gvrsn=exn.pvrsn)
 
                 while not self.postman.sent(said=exn.said):
                     yield self.tock
@@ -445,9 +458,19 @@ class JoinDoer(doing.DoDoer):
         smids = payload["smids"]
         rmids = payload["rmids"] if "rmids" in payload else None
 
-        embeds = exn.ked['e']
         # original ixn
-        oixn = SerderKERI(sad=embeds["ixn"])
+        v2 = exn.pvrsn == Vrsn_2_0
+        if v2:
+            if self.rgyV2 is None:
+                raise ConfigurationError('KERI v2 group interaction approval requires --version 2.0')
+            children = loadParsedNestedSubstreams(self.hby, said)
+            self.mux.validate(exn, nests=children)
+            oixn = children[0].serder
+            if oixn.pre != pre:
+                raise ValidationError('KERI v2 interaction child does not match its selected group')
+        else:
+            embeds = exn.ked['e']
+            oixn = SerderKERI(sad=embeds["ixn"])
         data = oixn.ked['a']
 
         if pre not in self.hby.habs:
@@ -474,21 +497,28 @@ class JoinDoer(doing.DoDoer):
 
         if approve:
             event_version = oixn.pvrsn
-            ixn = ghab.interact(data=data, framed=True, version=event_version, gvrsn=event_version)
+            framing_version = Vrsn_2_0 if v2 else event_version
+            ixn = ghab.interact(data=data, framed=True, version=event_version, gvrsn=framing_version)
             serder = SerderKERI(raw=ixn)
 
-            ixn = ghab.msgOwnEvent(allowPartiallySigned=True, sn=oixn.sn, framed=True, gvrsn=event_version)
+            ixn = ghab.msgOwnEvent(allowPartiallySigned=True, sn=oixn.sn, framed=True, gvrsn=framing_version)
 
             exn, ims = multisigInteractExn(ghab, aids=ghab.smids, ixn=ixn,
-                                           version=Vrsn_1_0,
+                                           version=Vrsn_2_0 if v2 else Vrsn_1_0,
+                                           gvrsn=framing_version,
                                            kind=oixn.kind)
-            local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + ims),
-                                                    framed=True,
-                                                    processive=False)[0]
-            self.mux.exc.logEvent(serder=local.serder, pathed=local.ptds,
-                                  tsgs=local.tsgs, cigars=local.cigars,
-                                  essrs=local.essrs)
-            self.mux.add(local.serder)
+            if v2:
+                self.psr.parse(ims=bytearray(exn.raw + ims), local=True)
+                if not self.exc.complete(exn.said):
+                    raise ValidationError('KERI v2 interaction approval did not authenticate local consent')
+            else:
+                local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + ims),
+                                                        framed=True,
+                                                        processive=False)[0]
+                self.mux.exc.logEvent(serder=local.serder, pathed=local.ptds,
+                                      tsgs=local.tsgs, cigars=local.cigars,
+                                      essrs=local.essrs)
+                self.mux.add(local.serder)
             others = list(oset(smids + (rmids or [])))
 
             others.remove(ghab.mhab.pre)
@@ -498,8 +528,7 @@ class JoinDoer(doing.DoDoer):
                                   dest=recpt,
                                   topic="multisig",
                                   serder=exn,
-                                  attachment=ims,
-                                  gvrsn=exn.pvrsn)
+                                  attachment=ims, stream=v2, gvrsn=exn.pvrsn)
 
                 while not self.postman.sent(said=exn.said):
                     yield self.tock
