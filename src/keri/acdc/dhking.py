@@ -525,6 +525,8 @@ class Dhke:
         A person can consent to a Grant days after it was sent. So the clock of
         a DH query or reply is the life of the live Grant it names, not KRAM's
         short window: from the Grant's own date up to its exchange deadline.
+        The sender's clock may be behind the one that dated the Grant, so a date
+        may precede the Grant's by KRAM's drift ``d`` for the message.
         Returns None when the message names no live Grant from the right party.
         KRAM's window applies then, and processing refuses the message.
         """
@@ -543,7 +545,9 @@ class Dhke:
             grant = None
         if grant is None:
             return None
-        return helping.fromIso8601(grant.stamp), self.exc.exchangeDeadline(grant)
+        policy = fetchCacheType(self.hab.db, serder.ilk, serder.route)
+        opened = helping.fromIso8601(grant.stamp) - timedelta(milliseconds=policy.d)
+        return opened, self.exc.exchangeDeadline(grant)
 
     @staticmethod
     def _wellFormed(data):

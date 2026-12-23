@@ -613,7 +613,8 @@ def redated(side, message, moment):
     (200, 0, True),        # Read long after KRAM's own window for its date.
     (290, 100, True),
     (0, 0, True),          # The Grant's own date is inside.
-    (0, -0.001, False),    # Earlier than the Grant.
+    (0, -1, True),         # A sender's clock may be behind ours by KRAM's drift.
+    (0, -1.001, False),
     (299.5, 299.999, True),
     (299.5, 300, False),   # The Grant's deadline is outside.
     (100, 101, True),      # Ahead of our clock by exactly KRAM's drift.
