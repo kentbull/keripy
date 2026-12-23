@@ -906,7 +906,7 @@ def rotation_fn(rotation):
     return SerderKERI(raw=rotation).sad["s"]
 
 
-@pytest.mark.parametrize("fault", ["forged", "superseded", "outside"])
+@pytest.mark.parametrize("fault", ["forged", "superseded", "outside", "low-order"])
 def test_an_unread_query_is_authenticated_at_consent(fault, fakeHelpingClock):
     with parties(approve_issuee=False) as setup:
         issuer, issuee = setup.issuer, setup.issuee
@@ -914,6 +914,10 @@ def test_an_unread_query_is_authenticated_at_consent(fault, fakeHelpingClock):
         if fault == "outside":
             sad = deepcopy(qry.sad)
             sad["dt"] = "2020-01-01T00:00:00.000000+00:00"
+            qry = SerderKERI(sad=sad, makify=True)
+        elif fault == "low-order":
+            sad = deepcopy(qry.sad)
+            sad["q"]["pk"][setup.registries[0].regk] = Matter(raw=bytes(32), code=MtrDex.X25519).qb64
             qry = SerderKERI(sad=sad, makify=True)
         forged = issuee.hab.sign(qry.raw)
         rotation, wire = rotated(issuer, qry.raw)

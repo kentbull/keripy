@@ -594,7 +594,7 @@ class Dhke:
             self._heldQueries().rem(keys=keys)
             try:
                 self.processQuery(serder, **self._currentGroups(serder, attachments))
-            except KeriError as ex:
+            except (KeriError, ValueError) as ex:  # ValueError: unusable key material
                 logger.info("Dropped held DH query said=%s: %s", serder.said, ex)
 
     def _currentGroups(self, serder, attachments):
