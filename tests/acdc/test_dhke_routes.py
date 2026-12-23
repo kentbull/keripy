@@ -1374,8 +1374,9 @@ def test_an_issuee_finds_the_suite_of_the_issuer(suite, restarted, fakeHelpingCl
         stream = issuer.dh.start(setup.grant.said)
         receive(issuee, stream)
         response = issuee.dh.cues.popleft()["msg"]
-        for message in (stream, response):
-            assert b"S0" not in SerderKERI(raw=message).raw and b"HSalsa20" not in message
+        # No message names the suite.
+        assert set(SerderKERI(raw=stream).sad["q"]) == {"x", "pk"}
+        assert set(SerderKERI(raw=response).sad["a"]) == {"x", "pk"}
         receive(issuer, response)
         wanted = [root.qb64 for root in roots(issuer, setup)]
         if restarted:
