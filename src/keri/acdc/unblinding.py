@@ -7,7 +7,6 @@ Applications own delivery, ordinary dependency acquisition and final Admit.
 
 from collections import deque
 from copy import deepcopy
-from datetime import timedelta
 
 from ..core import (Blinder, BlindState, BoundState, Diger, Number, Parser,
                     Prefixer, SealSource, messagize, query, reply)
@@ -369,16 +368,10 @@ class Unblind:
         xid = data["x"]
         if xid in self._operations or serder.pre == self.hab.pre:
             return False
-        now, db = helping.nowUTC(), self.hab.db
+        now = helping.nowUTC()
         self._queries = {x: item for x, item in self._queries.items() if now < item[1]}
-        # Normal KRAM dispatch delivered the full verified query. MSGC supplies
-        # timing only; cache presence alone is not proof of authentication.
-        cache = db.kramMSGC.get((serder.pre, serder.said))
-        if cache is None:
-            raise ValidationError("waiting unblind query requires KRAM admission")
-        expiry = helping.fromIso8601(cache.mdt) + timedelta(milliseconds=cache.d + cache.ml)
         matches = []
-        for (_, _, said), _ in db.kramTMSC.getTopItemIter(keys=(self.hab.pre, xid)):
+        for (_, _, said), _ in self.hab.db.kramTMSC.getTopItemIter(keys=(self.hab.pre, xid)):
             context = self.exc.presentationContext(said, xid=xid,
                 sender=self.hab.pre, recipient=serder.pre)
             if context is not None and set(data["re"]).issubset(context[2]):
@@ -391,9 +384,7 @@ class Unblind:
                     or any(not isinstance(said, str) for said in saids)
                     or len(set(saids)) != len(saids)):
                 raise ValidationError("unblind events must be distinct nonempty lists")
-        expiry = min(expiry, self.exc.exchangeDeadline(grant))
-        if now >= expiry:
-            raise ValidationError("waiting unblind query has expired")
+        expiry = self.exc.exchangeDeadline(grant)  # presentationContext checked it is ahead
         previous = self._queries.get(xid)
         if previous is not None:
             if previous[0] != grant.said or previous[2].raw != serder.raw:

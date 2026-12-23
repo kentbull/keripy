@@ -7,7 +7,6 @@ primitives. Ephemeral private keys belong to that live operation, not Keeper.
 
 import hashlib
 from copy import deepcopy
-from datetime import timedelta
 import struct
 
 import pysodium
@@ -403,16 +402,10 @@ class Dhke:
         xid = data["x"]
         if xid in self._operations or serder.pre == self.hab.pre:
             return False
-        now, db = helping.nowUTC(), self.hab.db
+        now = helping.nowUTC()
         self._queries = {x: item for x, item in self._queries.items() if now < item[1]}
-        # Normal KRAM dispatch delivered the full verified query. MSGC supplies
-        # timing only; cache presence alone is not proof of authentication.
-        cache = db.kramMSGC.get((serder.pre, serder.said))
-        if cache is None:
-            raise ValidationError("waiting DH query requires KRAM admission")
-        expiry = helping.fromIso8601(cache.mdt) + timedelta(milliseconds=cache.d + cache.ml)
         matches = []
-        for (_, _, said), _ in db.kramTMSC.getTopItemIter(keys=(serder.pre, xid)):
+        for (_, _, said), _ in self.hab.db.kramTMSC.getTopItemIter(keys=(serder.pre, xid)):
             context = self.exc.pendingGrant(said, xid=xid, sender=serder.pre, recipient=self.hab.pre)
             if context is not None and set(context[1]) == set(data["pk"]):
                 matches.append(context[0])
@@ -421,9 +414,7 @@ class Dhke:
         grant = matches[0]
         for public in data["pk"].values():
             decodePublicKey(public)
-        expiry = min(expiry, self.exc.exchangeDeadline(grant))
-        if now >= expiry:
-            raise ValidationError("waiting DH query has expired")
+        expiry = self.exc.exchangeDeadline(grant)  # pendingGrant checked it is ahead
         previous = self._queries.get(xid)
         if previous is not None:
             if previous[0] != grant.said or previous[2].raw != serder.raw:

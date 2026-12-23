@@ -281,46 +281,71 @@ def test_reply_refusals_write_no_roots(fault, fakeHelpingClock):
         assert all(root is None for root in roots(issuer, setup))
 
 
-def test_kram_query_and_reply_accumulate_real_partial_signatures(fakeHelpingClock):
+def kramRows(side, author, message):
+    """Every replay marker and partial signature KRAM keeps for one message."""
+    db, key = side.hby.db, (author.hab.pre, message.said)
+    return [row for row in (db.kramMSGC.get(key), db.kramPMKM.get(key), *db.kramPMKS.get(key))
+            if row is not None]
+
+
+def test_peer_query_and_reply_need_one_complete_delivery():
+    """KRAM checks a peer's DH messages for time and threshold but stores nothing."""
     with parties(True, approve_issuee=False) as setup:
         issuer, issuee = setup.issuer, setup.issuee
         stream = issuer.dh.start(setup.grant.said)
         qry = SerderKERI(raw=stream)
-        deadlines = [side.exc.exchangeDeadline(setup.grant) for side in (issuer, issuee)]
-        key = (issuer.hab.pre, qry.said)
-        issuee.kvy.qvy = None
+        for index in (0, 1):
+            receive(issuee, resign(issuer, qry, index))
+        assert not issuee.dh._queries  # Two partial deliveries never add up.
         receive(issuee, stream)
-        assert issuee.hby.db.kramMSGC.get(key) is None
-        issuee.kvy.qvy = issuee.dh
-        receive(issuee, resign(issuer, qry, 0))
-        receive(issuee, resign(issuer, qry, 0))
-        assert not issuee.dh.cues and roots(issuee, setup) == [None]
-        receive(issuee, resign(issuer, qry, 1))
-        key = (issuer.hab.pre, qry.said)
-        assert issuee.hby.db.kramPMKS.get(key) == []
-        assert not issuee.dh.cues and roots(issuee, setup) == [None]
-        originalCache = deepcopy(issuee.hby.db.kramMSGC.get(key))
-        assert originalCache is not None
-        # Approval replays retained authenticated input locally, never through KRAM.
+        assert issuee.dh._queries and not issuee.dh.cues and roots(issuee, setup) == [None]
         assert issuee.dh.approve(setup.grant.said) == setup.xid
-        rpy = SerderKERI(raw=issuee.dh.cues.popleft()["msg"])
-        assert roots(issuee, setup)[0] is not None
-        receive(issuee, resign(issuer, qry, 0))
-        receive(issuee, stream)
-        assert not issuee.dh.cues
-        assert issuee.hby.db.kramPMKM.get(key) is None
-        receive(issuer, resign(issuee, rpy, 0))
+        response = issuee.dh.cues.popleft()["msg"]
+        rpy = SerderKERI(raw=response)
+        for index in (0, 1):
+            receive(issuer, resign(issuee, rpy, index))
         assert roots(issuer, setup) == [None]
-        receive(issuer, resign(issuee, rpy, 1))
+        receive(issuer, response)
         assert roots(issuer, setup)[0].qb64 == roots(issuee, setup)[0].qb64
-        assert issuee.hby.db.kramMSGC.get(key) == originalCache
-        assert [side.exc.exchangeDeadline(setup.grant) for side in (issuer, issuee)] == deadlines
-        # Cache timing, not a renewed approval or successful retry, limits later delivery.
+        assert kramRows(issuee, issuer, qry) == kramRows(issuer, issuee, rpy) == []
+
+
+def test_identical_query_reaches_the_owner_again_inside_its_window(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()["msg"]
+        receive(issuee, stream)
+        assert issuee.dh.cues.popleft()["msg"] == response
         fakeHelpingClock.advance(seconds=62)
         receive(issuee, stream)
+        assert not issuee.dh.cues  # Too old for KRAM although the Grant is live.
+
+
+def test_held_query_waits_for_approval_as_long_as_its_grant(fakeHelpingClock):
+    with parties(approve_issuee=False) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        receive(issuee, issuer.dh.start(setup.grant.said))
+        fakeHelpingClock.advance(seconds=200)
+        issuee.dh.approve(setup.grant.said)
+        assert issuee.dh.cues.popleft()["kin"] == "reply"
+
+
+def test_query_under_an_unseen_rotation_asks_for_the_next_sender_event():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        qry = SerderKERI(raw=issuer.dh.start(setup.grant.said))
+        known = issuee.hby.kevers[issuer.hab.pre].sn
+        rotation = issuer.hab.rotate(framed=False, gvrsn=V2)
+        wire = issuer.hab.endorse(qry, last=False, gvrsn=V2)
+        receive(issuee, wire)
         assert not issuee.dh.cues
-        assert issuee.hby.db.kramMSGC.get(key) == originalCache
-        assert [side.exc.exchangeDeadline(setup.grant) for side in (issuer, issuee)] == deadlines
+        asked = [cue for cue in issuee.kvy.cues if cue["kin"] == "keystate"]
+        assert asked == [dict(kin="keystate", aid=issuer.hab.pre, sn=known + 1)]
+        receive(issuee, rotation)
+        receive(issuee, wire)
+        assert issuee.dh.cues.popleft()["kin"] == "reply"
 
 
 def test_same_operation_conflict_and_local_approval(fakeHelpingClock):
@@ -337,8 +362,9 @@ def test_same_operation_conflict_and_local_approval(fakeHelpingClock):
         changed["q"]["pk"][setup.registries[0].regk] = generateKeyPair()[1]
         receive(issuee, resign(issuer, SerderKERI(sad=changed, makify=True)))
         assert not issuee.dh.cues and roots(issuee, setup)[0].qb64 == previous
-        # KRAM suppresses the exact duplicate; the owner keeps its first reply.
+        # An exact repeat gets the first reply again, byte for byte.
         receive(issuee, resign(issuer, qry))
+        assert issuee.dh.cues.popleft()["msg"] == response
         assert not issuee.dh.cues and roots(issuee, setup)[0].qb64 == previous
         assert issuee.dh._operations[grantSaid]["reply"] == response
         fakeHelpingClock.advance(seconds=301)
