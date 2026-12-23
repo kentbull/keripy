@@ -881,6 +881,48 @@ def test_nonzero_dh_custodian_and_ipex_v2_admit_transmitter_are_independent():
         assert root(h.issuees[0], h) is None and root(h.issuees[2], h) is None
 
 
+def restart(side):
+    """A new process: the same stores, and none of the old owner's memory."""
+    old = side.dh
+    side.dh = side.kvy.qvy = Dhke(side.hab, side.exc)
+    for route in side.hby.rtr.routes:
+        if route.resource is old:
+            route.resource = side.dh
+
+
+def approveAgain(h, side):
+    event = h.coordinators[1]
+    return side.dh.approve(h.grant.said, coordinator=(event.sn, event.said),
+                           custodian=h.issuees[0].member.pre)
+
+
+def test_a_restarted_group_never_makes_a_second_reply(fakeHelpingClock):
+    """Its keys were lost with the process, so a new proposal would carry other keys."""
+    with groups() as h:
+        query = signed(parsed(h.issuers[0].dh.start(h.grant.said)).serder, h.issuers)
+        lead, voter = h.issuees
+        for side in h.issuees:
+            receive(side, query)
+        proposal = lead.dh.cues.popleft()['msg']
+        contribution = voter.dh.contribute(h.xid, proposal)
+        fakeHelpingClock.advance(seconds=200)
+        for side in h.issuees:
+            restart(side)
+        with pytest.raises(ValidationError, match='already proposed'):
+            approveAgain(h, lead)
+        receive(lead, query)
+        assert not lead.dh.cues
+        # A member may sign the first proposal again, and no other.
+        approveAgain(h, voter)
+        receive(voter, query)
+        changed = deepcopy(parsed(proposal).serder.sad)
+        changed['a']['pk'][h.registry.regk] = generateKeyPair()[1]
+        other = lead.hab.endorse(SerderKERI(sad=changed, makify=True), last=False, gvrsn=V2)
+        with pytest.raises(ValidationError, match='already proposed'):
+            voter.dh.contribute(h.xid, other)
+        assert voter.dh.contribute(h.xid, proposal) == contribution
+
+
 def test_replayed_group_messages_queue_one_copy_between_sends(fakeHelpingClock):
     with groups() as h:
         lead, custodian = h.issuers[0], h.issuees[0]

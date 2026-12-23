@@ -207,6 +207,9 @@ class Dhke:
         if stored.reply:
             self._resume(op, stored)
         else:
+            lostKeys = stored.proposal and self._custody(op)
+            if lostKeys:
+                raise ValidationError("this group already proposed a DH reply with keys now lost")
             self._roots(op)
         self._operations[xid] = op
         if op["reply"] is not None:
@@ -257,6 +260,14 @@ class Dhke:
             op["queries"].append(query)
         op["completed"] = True
         self._retain(op)
+
+    def _fixProposal(self, op, said):
+        """Let a group member sign one reply body per round, also after a restart."""
+        stored = self._round(op["x"])
+        if stored.proposal not in ("", said):
+            raise ValidationError("this group already proposed another DH reply")
+        stored.proposal = said
+        self.hab.db.dhrd.pin(keys=(self.hab.pre, op["x"]), val=stored)
 
     def _dropEnded(self):
         """Remove held queries and private keys of ended rounds, and rounds past their deadline.
@@ -550,6 +561,8 @@ class Dhke:
         contribution = self.hab.db.kevers[op['custodian']].fetchLatestContribTo(verfers=kever.verfers)
         if contribution is None or contribution[1] not in indices:
             raise ValidationError("DH proposal lacks the frozen custodian's signature")
+        if not query:
+            self._fixProposal(op, message.said)
         signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
         op['proposal'], op['public'], op['contribution'] = message.raw, dict(public), signed
         return signed
@@ -777,6 +790,7 @@ class Dhke:
                             data=dict(x=op["x"], pk=op["public"]), pvrsn=Vrsn_2_0, kind=Kinds.json)
             signed = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
             if self.group:
+                self._fixProposal(op, message.said)
                 op['proposal'], op['contribution'] = message.raw, signed
                 self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
                 return

@@ -550,12 +550,14 @@ class DhkeRoundRecord:
             this side already replied
         queries (list): the accepted queries that the reply answers, oldest first
         replacements (int): how many queries replaced the first one
+        proposal (str): SAID of the only reply a local group may sign
     """
     grant: str = ''
     due: str = ''
     reply: str = ''
     queries: list[str] = field(default_factory=list)
     replacements: int = 0
+    proposal: str = ''
 
 
 @dataclass
