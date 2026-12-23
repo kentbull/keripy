@@ -751,8 +751,15 @@ def test_a_rotated_issuer_signs_the_same_query_again_behind_its_kel(fakeHelpingC
 
 
 def reopen(setup):
-    """The issuer starts over with the same Grant, as upstream does after its own expiry."""
+    """The issuer starts over with the same Grant, as upstream does after its own expiry.
+
+    Upstream stores no query, so what this fork stored has to go first.
+    """
     issuer = setup.issuer
+    for keys, stored in list(issuer.hby.db.dhrd.getTopItemIter()):
+        stored.query = ""
+        issuer.hby.db.dhrd.pin(keys=keys, val=stored)
+    issuer.hab.mgr.remDhKeys(issuer.hab.pre, setup.xid)
     restart(issuer)
     issuer.dh.approve(setup.grant.said)
     return issuer.dh.start(setup.grant.said)
@@ -1591,3 +1598,56 @@ def test_a_holder_that_rotated_after_a_lost_reply_signs_it_again(restarted, know
         receive(issuer, again["msg"])
         issue(setup, roots(issuer, setup))
         assert issuee.dh.finish(setup.xid) is True and issuer.dh.finish(setup.xid) is True
+
+
+@pytest.mark.parametrize("rotates", [False, True])
+def test_a_restarted_issuer_sends_its_stored_query_again(rotates, fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()["msg"]
+        fakeHelpingClock.advance(seconds=100)
+        if rotates:
+            issuer.hab.rotate(framed=False, gvrsn=V2)
+        restart(issuer)
+        issuer.dh.approve(setup.grant.said)
+        assert issuer.dh.start(setup.grant.said) == stream
+        issuer.dh.resend()
+        if rotates:
+            kel, again = issuer.dh.cues
+            assert (kel["kin"], again["kin"]) == ("kel", "query")
+            assert SerderKERI(raw=again["msg"]).raw == SerderKERI(raw=stream).raw
+            issuer.dh.cues.clear()
+            receive(issuee, kel["msg"])
+            receive(issuee, again["msg"])
+            assert issuee.dh.cues.popleft()["msg"] == response
+        else:
+            assert copies(issuer, fakeHelpingClock, 1)[0][1]["msg"] == stream
+        # The keys are the ones the first reply answers, so no replacement is used.
+        receive(issuer, response)
+        issue(setup, roots(issuer, setup))
+        assert issuee.dh.finish(setup.xid) is True and issuer.dh.finish(setup.xid) is True
+        assert issuee.dh._operations[setup.xid]["replacements"] == 0
+        for side in (issuer, issuee):
+            assert list(side.hby.ks.dhks.getTopItemIter()) == []
+
+
+@pytest.mark.parametrize("end", ["replied", "abandoned", "expired"])
+def test_an_issuers_stored_keys_end_with_its_round(end, fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        assert len(list(issuer.hby.ks.dhks.getTopItemIter())) == 1
+        if end == "replied":
+            receive(issuee, stream)
+            receive(issuer, issuee.dh.cues.popleft()["msg"])
+        elif end == "abandoned":
+            issuer.dh.abandon(setup.xid)
+        else:
+            fakeHelpingClock.advance(seconds=300)
+            issuer.dh._dropEnded()
+        assert list(issuer.hby.ks.dhks.getTopItemIter()) == []
+        restart(issuer)
+        with pytest.raises(ValidationError):
+            issuer.dh.approve(setup.grant.said)

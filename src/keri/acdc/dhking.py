@@ -135,9 +135,9 @@ class Dhke:
     A new instance authorizes nothing until ``approve`` is called again. Three
     things outlive the process: a peer's query that waits for our consent
     (``Baser.dhqs``), which Grant has the round of an exchange together with the
-    one reply this side made (``Baser.dhrd``), and an individual issuee's private
-    keys, encrypted in the Keeper. Such an issuee goes on after a restart with
-    the same reply, and signs its body again if it rotated meanwhile. Every other unfinished operation is process-local.
+    one query or reply this side made (``Baser.dhrd``), and an individual's
+    private keys, encrypted in the Keeper. An individual goes on after a restart
+    with the same message, and signs its body again if it rotated meanwhile. Every other unfinished operation is process-local.
 
     A local group explicitly names its already elected coordinator event and
     custodian. Only that member generates/derives keys; other members contribute
@@ -231,6 +231,8 @@ class Dhke:
         op["registries"] = context[1]
         if stored.reply:
             self._resume(op, stored)
+        elif stored.query:
+            self._resumeQuery(op, stored)
         else:
             lostKeys = stored.proposal and self._custody(op)
             if lostKeys:
@@ -252,6 +254,33 @@ class Dhke:
         """Return this side's stored round of an exchange, or None."""
         return self.hab.db.dhrd.get(keys=(self.hab.pre, xid))
 
+    def _saveQuery(self, op):
+        """Store an individual issuer's query and private keys before the query is sent."""
+        self.hab.mgr.pinDhKeys(self.hab.pre, op["x"], op["private"])
+        stored = self._round(op["x"])
+        stored.query = op["query"].decode()
+        self.hab.db.dhrd.pin(keys=(self.hab.pre, op["x"]), val=stored)
+
+    def _resumeQuery(self, op, stored):
+        """Take up the round of an individual issuer that already asked.
+
+        ``start`` then returns the stored query, and ``resend`` signs it again
+        if we rotated meanwhile.
+        """
+        self._roots(op)
+        op["private"] = self._storedKeys(op)
+        op["query"] = stored.query.encode()
+        op["signedAt"] = self._signedAt(stored.query)
+        op["public"] = dict(SerderKERI(raw=op["query"]).ked["q"]["pk"])
+        self._scheduleResend(op, FirstResendGap)
+
+    def _storedKeys(self, op):
+        """Return the private keys of a round that an earlier process began."""
+        private = self.hab.mgr.getDhKeys(self.hab.pre, op["x"])
+        if set(private) != set(op["registries"]):
+            raise ValidationError("the DH round of this Grant is over")
+        return private
+
     def _saveRound(self, op):
         """Store an individual issuee's reply with all it needs to go on after a restart.
 
@@ -271,10 +300,7 @@ class Dhke:
         The stored reply and private keys give the same roots again, so nothing
         new is made here.
         """
-        private = self.hab.mgr.getDhKeys(self.hab.pre, op["x"])
-        if set(private) != set(op["registries"]):
-            raise ValidationError("the DH round of this Grant is over")
-        op["private"] = private
+        op["private"] = self._storedKeys(op)
         op["reply"] = stored.reply.encode()
         op["signedAt"] = self._signedAt(stored.reply)
         op["public"] = dict(SerderKERI(raw=op["reply"]).ked["a"]["pk"])
@@ -411,6 +437,7 @@ class Dhke:
                 op['proposal'], op['contribution'] = message.raw, signed
             else:
                 op['query'], op['signedAt'] = signed, self.hab.kever.lastEst.d
+                self._saveQuery(op)
                 self._scheduleResend(op, FirstResendGap)
         return op["query"] or op['contribution']
 
@@ -449,6 +476,7 @@ class Dhke:
                 continue
             if rotated:
                 op["query"] = self._resign(op, op["query"], op["issuee"])
+                self._saveQuery(op)
                 self._scheduleResend(op, FirstResendGap)
             else:
                 self._scheduleResend(op, min(2 * op["resendGap"], MaxResendGap))
@@ -655,6 +683,7 @@ class Dhke:
         op["completed"], op["retained"] = True, roots
         if self.hab.pre == op["issuer"]:
             op["private"].clear()
+            self.hab.mgr.remDhKeys(self.hab.pre, op["x"])
         if self.group:
             # Every current member must hold every root; the custodian replicates.
             self._cueOnce(dict(kin='replicate', gid=self.hab.pre, registries=list(roots)))
@@ -1068,12 +1097,11 @@ class Dhke:
     def abandon(self, xid):
         """Drop private keys and refuse further use of this operation.
 
-        A round in which this side already replied is then over for good.
+        A round in which this side already asked or replied is then over for good.
         """
         op = self._operations[xid]
-        if self.hab.pre == op["issuee"]:
-            self._releaseHeld(xid)
-            self.hab.mgr.remDhKeys(self.hab.pre, xid)
+        self._releaseHeld(xid)
+        self.hab.mgr.remDhKeys(self.hab.pre, xid)
         op["private"].clear()
         op["candidates"].clear()
         op["abandoned"] = True
