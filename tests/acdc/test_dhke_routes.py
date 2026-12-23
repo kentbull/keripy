@@ -488,12 +488,13 @@ def test_query_under_an_unseen_rotation_asks_for_the_next_sender_event():
         rotation = issuer.hab.rotate(framed=False, gvrsn=V2)
         wire = issuer.hab.endorse(qry, last=False, gvrsn=V2)
         receive(issuee, wire)
-        assert not issuee.dh.cues
-        asked = [cue for cue in issuee.kvy.cues if cue["kin"] == "keystate"]
-        assert asked == [dict(kin="keystate", aid=issuer.hab.pre, sn=known + 1)]
+        (asked,) = keyStateRequests(issuee)
+        assert asked["dest"] == issuer.hab.pre
+        assert SerderKERI(raw=asked["msg"]).sad["q"]["fn"] == f"{known + 1:x}"
+        issuee.dh.cues.clear()
         receive(issuee, rotation)
-        receive(issuee, wire)
-        assert issuee.dh.cues.popleft()["kin"] == "reply"
+        issuee.dh.readHeld()  # The query waited, so its sender need not repeat it.
+        assert issuee.dh.cues.popleft()["kin"] == "reply" and held(issuee) == []
 
 
 def test_same_operation_conflict_and_local_approval(fakeHelpingClock):
@@ -1474,3 +1475,85 @@ def test_one_key_in_two_codes_is_not_two_keys():
             sad["q"]["pk"][registry.regk] = key["qb64"]
         receive(issuee, resign(issuer, SerderKERI(sad=sad, makify=True)))
         assert not issuee.dh.cues and roots(issuee, setup) == [None, None]
+
+
+def forgedReply(setup, message):
+    """A reply that anyone who knows ``x`` can make: new keys and a junk signature."""
+    sad = deepcopy(message.sad)
+    sad["a"]["pk"] = {registry.regk: generateKeyPair()[1] for registry in setup.registries}
+    forged = SerderKERI(sad=sad, makify=True)
+    junk = setup.issuer.hab.sign(forged.raw)
+    return messagize(forged, tsgs=unseenGroup(setup.issuee, junk), gvrsn=V2)
+
+
+def test_forged_queries_after_consent_leave_one_request_for_key_events(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        for number in range(20):
+            receive(issuee, forgedUnread(setup, SerderKERI(raw=stream), number + 1))
+            issuee.dh.readHeld()
+        assert len(keyStateRequests(issuee)) == 1
+        issuee.dh.cues.clear()
+        receive(issuee, stream)  # The genuine query needs no more room than any other.
+        response = issuee.dh.cues.popleft()
+        assert response["kin"] == "reply" and held(issuee) == []
+        for number in range(20):
+            receive(issuee, forgedUnread(setup, SerderKERI(raw=stream), number + 21))
+            issuee.dh.readHeld()
+        assert keyStateRequests(issuee) == [] and held(issuee) == []
+        receive(issuer, response["msg"])
+        assert issuer.dh.complete(setup.xid)
+
+
+def test_forged_replies_leave_one_request_for_key_events(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        receive(issuee, issuer.dh.start(setup.grant.said))
+        response = issuee.dh.cues.popleft()["msg"]
+        for _ in range(20):
+            receive(issuer, forgedReply(setup, SerderKERI(raw=response)))
+        assert len(keyStateRequests(issuer)) == 1
+        issuer.dh.cues.clear()
+        receive(issuer, response)
+        assert issuer.dh.complete(setup.xid)
+        fakeHelpingClock.advance(seconds=100)
+        receive(issuer, forgedReply(setup, SerderKERI(raw=response)))
+        assert keyStateRequests(issuer) == []
+
+
+def test_missing_key_events_are_asked_for_again_at_a_growing_interval(fakeHelpingClock):
+    """A forged query cannot use up the one request that a genuine one needs."""
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, forgedUnread(setup, SerderKERI(raw=stream)))
+        rotation, wire = rotated(issuer, stream)
+        receive(issuee, wire)
+        assert len(keyStateRequests(issuee)) == 1
+        issuee.dh.cues.clear()
+        asked = []
+        for second in range(1, 200):
+            fakeHelpingClock.advance(seconds=1)
+            issuee.dh.readHeld()
+            asked += [second for _ in keyStateRequests(issuee)]
+            issuee.dh.cues.clear()
+        assert asked == [8, 24, 56, 116, 176]
+        receive(issuee, rotation)
+        issuee.dh.readHeld()
+        assert issuee.dh.cues.popleft()["kin"] == "reply"
+
+
+def test_a_rotated_issuer_whose_events_were_lost_still_gets_the_reply(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()  # Lost on its way.
+        rotation, wire = rotated(issuer, stream)
+        receive(issuee, wire)
+        (asked,) = keyStateRequests(issuee)
+        issuee.dh.cues.clear()
+        receive(issuee, rotation)
+        receive(issuee, wire)
+        assert list(issuee.dh.cues) == [response]

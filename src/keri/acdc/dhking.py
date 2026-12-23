@@ -43,6 +43,9 @@ Domain = b"KERI/ipex/dhke/X25519-HKDF-SHA256-Salt128/v1"
 FirstResendGap = 1
 # Longest gap in seconds between two copies. A default, still under review.
 MaxResendGap = 3600
+# Seconds until a peer's key events are asked for again; each later wait is twice the last.
+FirstAskGap = 8
+MaxAskGap = 60
 # Different queries that may replace the first one of a transaction.
 MaxQueryReplacements = 3
 # Queries by unseen sender keys held for one round. The first ones stay, because
@@ -203,8 +206,8 @@ class Dhke:
                   queries=[], replacements=0, candidates=[],
                   # The candidate that the Keeper holds.
                   retained=None,
-                  # Whether we asked for the key events that an unread held query needs.
-                  fetching=False,
+                  # When we may ask for the peer's key events again, and the wait after that.
+                  askAt=None, askGap=FirstAskGap,
                   coordinator=None, custodian=None, election=None,
                   completed=False, abandoned=False)
         if self.group:
@@ -694,32 +697,52 @@ class Dhke:
         return parsed.serder, dict(tsgs=parsed.tsgs, cigars=parsed.cigars)
 
     def holdUnread(self, serder, kwa):
-        """Hold a query signed by sender keys we have not seen, and ask nobody.
+        """Deal with a DH message signed by sender keys we have not seen.
 
-        KRAM would ask for the sender's next key event. Before our consent
-        nothing may leave this wallet because of a Grant, so the query waits
-        unread. ``readHeld`` authenticates it after consent. Returns True when
-        the message was dealt with here.
+        KRAM would ask for the sender's next key event at each such message, and
+        anybody can forge one. Before our consent nothing may leave this wallet
+        because of a Grant, and after it one request for the round is enough.
+
+        A query waits unread until ``readHeld`` authenticates it, unless the
+        round answered one already. Every other message is dropped, because its
+        sender sends it again. Returns True when the message was dealt with here.
         """
-        data = serder.ked.get("q")
-        if serder.ilk != Ilks.qry or not self._wellFormed(data) or data["x"] in self._operations:
+        querying = serder.ilk == Ilks.qry
+        data = serder.ked.get("q" if querying else "a")
+        if not self._wellFormed(data):
+            return False
+        op = self._operations.get(data["x"])
+        if op is None and not querying:
             return False
         kever = self.hab.db.kevers.get(serder.pre)
         if kever is None or not Kramer.signedOnlyByUnseenKeys(serder.pre, kever, kwa):
             return False
+        answered = op is not None and bool(op["queries"])
+        if querying and not answered:
+            return self._holdUnproven(serder, kwa)
+        waiting = querying or not op["completed"]
+        if waiting and self.window(serder) is not None:
+            self._askForEvents(op, serder.pre)
+        return True
+
+    def _holdUnproven(self, serder, kwa):
+        """Hold a query that nothing proves yet; return whether it belongs to a round here."""
         self._dropEnded()
+        data = serder.ked["q"]
         if self._pendingGrantFor(serder.pre, data) is None or not serder.verify():
             # A query out of the scope of a round we know is dropped, also without a request.
             return self._round(data["x"]) is not None
         self._checkKeys(data["pk"])
         self._hold(serder, dict(tsgs=kwa.get("tsgs"), cigars=kwa.get("cigars")), unread=True)
+        if data["x"] in self._operations:
+            self.readHeld()
         return True
 
     def readHeld(self):
         """Authenticate the unread held queries of each Grant that has our consent.
 
-        The first call for a round cues a request for the sender's key events
-        that we lack. Later calls wait for them. Run this like ``resend``.
+        While the sender's key events are missing, a request for them is cued,
+        and again at a growing interval. Run this like ``resend``.
         """
         for op in list(self._operations.values()):
             if self.hab.pre != op["issuee"] or op["abandoned"]:
@@ -731,9 +754,8 @@ class Dhke:
                 kever = self.hab.db.kevers[serder.pre]
                 if not Kramer.signedOnlyByUnseenKeys(serder.pre, kever, dict(attachments, sigers=[])):
                     self._answerHeld(keys, record)
-                elif not op["fetching"]:
-                    op["fetching"] = True
-                    self._cueMissingEvents(serder.pre, kever.sn + 1)
+                else:
+                    self._askForEvents(op, serder.pre)
 
     def _answerHeld(self, keys, record):
         """Process one held query after consent. An unusable one is dropped."""
@@ -762,8 +784,21 @@ class Dhke:
             raise ValidationError("held DH query is dated outside its Grant's life")
         return dict(tsgs=groups, cigars=attachments["cigars"])
 
-    def _cueMissingEvents(self, sender, fn):
-        """Cue a ``logs`` query to a peer for its own key events from ``fn`` on."""
+    def _askForEvents(self, op, sender):
+        """Cue a ``logs`` query to a peer for its own key events that we lack.
+
+        A round has one such request at a time, however many messages name
+        unseen keys: any of them can be forged. The answer is every event after
+        our last one, so it does not matter which event a message names.
+        """
+        now = helping.nowUTC()
+        isQueued = any(cue["kin"] == "logs" and cue["dest"] == sender for cue in self.cues)
+        isAsked = op["askAt"] is not None and now < op["askAt"]
+        if isQueued or isAsked:
+            return
+        op["askAt"] = now + timedelta(seconds=op["askGap"])
+        op["askGap"] = min(2 * op["askGap"], MaxAskGap)
+        fn = self.hab.db.kevers[sender].sn + 1
         msg = self.hab.query(pre=sender, src=sender, route="logs", query=dict(fn=f"{fn:x}"),
                              pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0, kind=Kinds.json)
         self.cues.append(dict(kin="logs", dest=sender, msg=bytes(msg)))
