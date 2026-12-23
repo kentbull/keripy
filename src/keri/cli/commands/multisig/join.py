@@ -290,7 +290,9 @@ class JoinDoer(doing.DoDoer):
                 own = messagize(anchor, sigers=group.sign(anchor.raw), gvrsn=Vrsn_2_0)
                 self.psr.parse(ims=bytearray(own), local=True)
             build = multisigRipExn if ilk == 'rip' else multisigBupExn
-            kwa = dict(rgy=self.rgyV2) if ilk == 'bup' else {}
+            kwa = {}
+            if ilk == 'bup':
+                kwa = dict(rgy=self.rgyV2, salts=wrapper.sad['a'].get('salts'))
             proposal, attachments = build(group, serializeParsedSubstream(children[0]), own,
                                            usage=wrapper.sad['a'].get('usage'), **kwa)
             # Normal authenticated intake records local approval, then Multiplexor
@@ -766,13 +768,22 @@ class JoinDoer(doing.DoDoer):
         exn, pathed = cloneMessage(self.hby, said=said)
 
         # Endpoint consent cannot authorize a live DH operation or recover its private keys.
-        if exn.pvrsn == Vrsn_2_0:
+        v2 = exn.pvrsn == Vrsn_2_0
+        if v2:
             children = loadParsedNestedSubstreams(self.hby, said)
             replyRoute = children[0].serder.route if len(children) == 1 else None
         else:
             replyRoute = exn.ked['e']['rpy']['r']
         if replyRoute == '/ipex/dhke':
             raise ConfigurationError('DH contributions require a live selected ipex admit --coordinator --custodian invocation')
+
+        if v2:
+            if self.rgyV2 is None:
+                raise ConfigurationError('KERI v2 group reply approval requires --version 2.0')
+            self.mux.validate(exn, nests=children)
+            rpy = children[0].serder.ked
+        else:
+            rpy = exn.ked['e']['rpy']
 
         sender = exn.ked['i']
         payload = exn.ked['a']
@@ -784,8 +795,6 @@ class JoinDoer(doing.DoDoer):
         contact = self.org.get(sender)
         senderAlias = contact['alias']
 
-        embeds = exn.ked['e']
-        rpy = embeds['rpy']
         cid = rpy['a']['cid']
         eid = rpy['a']['eid']
         role = rpy['a']['role']
@@ -813,28 +822,59 @@ class JoinDoer(doing.DoDoer):
             approve = yn in ('', 'y', 'Y')
 
         if approve:
-            # Create and parse the event with "their" signatures
-            rserder = SerderKERI(sad=rpy)
-            anc = bytearray(rserder.raw) + pathed["rpy"]
-            self.psr.parseOne(ims=bytes(anc))
+            if v2:
+                # Parse the exact proposed reply with "their" signatures
+                rserder = children[0].serder
+                self.psr.parse(ims=serializeParsedSubstream(children[0], gvrsn=Vrsn_2_0))
 
-            # Now sign the event and parse it with our signatures
-            anc = hab.endorse(rserder, framed=False)
-            self.psr.parseOne(ims=bytes(anc))
+                # Now sign the event and parse it with our signatures
+                anc = hab.endorse(rserder, framed=False, gvrsn=Vrsn_2_0)
+                self.psr.parse(ims=bytearray(anc), local=True)
+            else:
+                # Create and parse the event with "their" signatures
+                rserder = SerderKERI(sad=rpy)
+                anc = bytearray(rserder.raw) + pathed["rpy"]
+                self.psr.parseOne(ims=bytes(anc))
+
+                # Now sign the event and parse it with our signatures
+                anc = hab.endorse(rserder, framed=False)
+                self.psr.parseOne(ims=bytes(anc))
 
             smids = hab.db.signingMembers(pre=hab.pre)
             smids.remove(hab.mhab.pre)
 
-            for recp in smids:  # this goes to other participants only as a signaling mechanism
+            if v2:
                 exn, atc = multisigRpyExn(ghab=hab, rpy=anc,
-                                          version=Vrsn_1_0,
-                                          kind=rserder.kind)
-                self.postman.send(src=hab.mhab.pre,
-                                  dest=recp,
-                                  topic="multisig",
-                                  serder=exn,
-                                  attachment=atc,
-                                  gvrsn=exn.pvrsn)
+                                          version=Vrsn_2_0,
+                                          gvrsn=Vrsn_2_0,
+                                          kind=rserder.kind,
+                                          salts=payload.get('salts'))
+                self.psr.parse(ims=bytearray(exn.raw + atc), local=True)
+                if not self.exc.complete(exn.said):
+                    raise ValidationError('KERI v2 reply approval did not authenticate local consent')
+
+                for recp in smids:  # this goes to other participants only as a signaling mechanism
+                    self.postman.send(src=hab.mhab.pre,
+                                      dest=recp,
+                                      topic="multisig",
+                                      serder=exn,
+                                      attachment=atc, stream=True, gvrsn=exn.pvrsn)
+
+                    while not self.postman.sent(said=exn.said):
+                        yield self.tock
+
+                    self.postman.cues.clear()
+            else:
+                for recp in smids:  # this goes to other participants only as a signaling mechanism
+                    exn, atc = multisigRpyExn(ghab=hab, rpy=anc,
+                                              version=Vrsn_1_0,
+                                              kind=rserder.kind)
+                    self.postman.send(src=hab.mhab.pre,
+                                      dest=recp,
+                                      topic="multisig",
+                                      serder=exn,
+                                      attachment=atc,
+                                      gvrsn=exn.pvrsn)
 
             while not hab.loadEndRole(cid=cid, role=role, eid=eid):
                 self.rgy.processEscrows()

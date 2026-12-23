@@ -724,18 +724,19 @@ def multisigRipExn(ghab, rip, anc, *, usage=None):
     return _multisigRegistryExn(ghab, rip, anc, ilk=Ilks.rip, usage=usage)
 
 
-def multisigBupExn(ghab, bup, anc, *, rgy, usage=None):
+def multisigBupExn(ghab, bup, anc, *, rgy, usage=None, salts=None):
     """Propose an exact BUP/anchor using the caller's accepted v2 ACDC registry.
 
     Parameters: ghab is the existing group; bup and anc are exact child streams;
-        rgy is its v2 ACDC Regery; usage is an optional human-readable purpose.
+        rgy is its v2 ACDC Regery; usage is an optional human-readable purpose;
+        salts is an optional list of qb64 strings carried unchanged and unchecked.
     Returns: member-endorsed wrapper and detached attachments. No root, opening,
         target or state is inferred from the blind commitment or added here.
     """
-    return _multisigRegistryExn(ghab, bup, anc, ilk=Ilks.bup, rgy=rgy, usage=usage)
+    return _multisigRegistryExn(ghab, bup, anc, ilk=Ilks.bup, rgy=rgy, usage=usage, salts=salts)
 
 
-def _multisigRegistryExn(ghab, tel, anc, *, ilk, rgy=None, usage=None):
+def _multisigRegistryExn(ghab, tel, anc, *, ilk, rgy=None, usage=None, salts=None):
     children = []
     for stream in (tel, anc):
         ims = bytearray(stream)
@@ -753,6 +754,8 @@ def _multisigRegistryExn(ghab, tel, anc, *, ilk, rgy=None, usage=None):
     payload = dict(gid=ghab.pre, tel=children[0].serder.said, anc=children[1].serder.said)
     if usage is not None:
         payload['usage'] = usage
+    if salts is not None:
+        payload['salts'] = salts
     wrapper = exchange(sender=ghab.mhab.pre, route=f'/multisig/{ilk}',
                        attributes=payload, version=Vrsn_2_0, kind=Kinds.json)
     stream = ghab.mhab.endorse(wrapper, last=False, framed=False, gvrsn=Vrsn_2_0,
@@ -875,7 +878,7 @@ def multisigRevokeExn(ghab, said, rev, anc, version=None, kind=None):
     return exn, atc
 
 
-def multisigRpyExn(ghab, rpy, version=None, gvrsn=None, kind=None):
+def multisigRpyExn(ghab, rpy, version=None, gvrsn=None, kind=None, *, salts=None):
     """ Create a peer to peer message to propose a credential revocation from a multisig group identifier
 
     Either rot or ixn are required but not both
@@ -886,6 +889,7 @@ def multisigRpyExn(ghab, rpy, version=None, gvrsn=None, kind=None):
         version(Versionage | None): optional explicit wrapper/framing version
         gvrsn(Versionage | None): optional explicit wrapped child attachment genus version
         kind (str | None): optional explicit serialization kind
+        salts (list | None): optional qb64 strings carried unchanged and unchecked
 
     Returns:
         tuple: (Serder, bytes): Serder of exn message and CESR attachments
@@ -897,6 +901,8 @@ def multisigRpyExn(ghab, rpy, version=None, gvrsn=None, kind=None):
     )
 
     data = {'gid': ghab.pre}
+    if salts is not None:
+        data['salts'] = salts
     version = version if version is not None else Version
     kind = kind if kind is not None else Kinds.json
     child = Serder(raw=rpy)
