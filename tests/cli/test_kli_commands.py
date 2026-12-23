@@ -643,7 +643,7 @@ def test_run_witness_closes_boot_keeper_before_reopen(monkeypatch):
 
     stopped = False
 
-    def fake_run(doers, expire=0.0):
+    def fake_run(doers, expire=0.0, tock=None):
         nonlocal stopped
         stopped = True
 
@@ -677,6 +677,26 @@ def test_witness_start_arg_parsing():
     assert args.loglevel == "CRITICAL"
     assert args.logdir is None
     assert args.logfile is None
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ([], 30.0),
+        (["--http-timeout", "7.5"], 7.5),
+        (["--http-timeout", "0"], 0.0),
+    ],
+)
+def test_witness_launch_forwards_http_timeout(monkeypatch, options, expected):
+    """Forward the default, custom, or disabled HTTP idle policy from the CLI.
+    Capture the runWitness boundary; the startup test checks the real server.
+    """
+    monkeypatch.setattr(ogler, "level", ogler.level)
+    captured = {}
+    monkeypatch.setattr(witness_start, "runWitness", lambda **kwa: captured.update(kwa))
+    args = _parse(["witness", "start", "--alias", "wit", *options])
+    args.handler(args)
+    assert captured["httpTimeout"] == expected
 
 
 def test_launch_normalizes_loglevel_and_logdir(monkeypatch, tmp_path):

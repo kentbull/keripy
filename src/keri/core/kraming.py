@@ -746,6 +746,21 @@ class Kramer:
             sigers=vsigers,
             stale_tsgs=stale_tsgs)
 
+    @staticmethod
+    def _signedOnlyByUnseenKeys(senderId, kever, kwa):
+        """Report whether every sender signature names an event we do not have.
+
+        Such a message can be neither verified nor refused until the sender's
+        next key event arrives.
+        """
+        senderGroups = [group for group in kwa.get('tsgs', [])
+                        if group[0].qb64 == senderId and group[3]]
+        unseen = [group for group in senderGroups if group[1].sn > kever.sn]
+        checkable = (kwa['sigers'] or len(unseen) < len(senderGroups)
+                     or any(cigar.verfer.qb64 == senderId
+                            for cigar in kwa.get('cigars', [])))
+        return bool(unseen) and not checkable
+
     def _cueMissingSenderKeyState(self, senderId, sn, error):
         """Request the exact sender KEL event required by a seal reference."""
         self.cues.append({
@@ -1056,13 +1071,15 @@ class Kramer:
             if not kwa.get(name):
                 kwa.pop(name, None)
 
-    def intake(self, serder, kwa=None):
+    def intake(self, serder, kwa=None, *, persist=True):
         """Process message through KRAM denial and cache logic.
 
         Parameters:
             serder (SerderKERI): message instance
             kwa (dict | None): parser exts / attachment dict; mutated in place
                 when KRAM normalizes seals or signature groups.
+            persist (bool): False checks one ``qry`` or ``rpy`` without
+                storing a replay marker or partial signatures (see ``kramit``).
         """
         if kwa is None:
             kwa = {}
@@ -1071,7 +1088,9 @@ class Kramer:
             for d in self.denials:
                 if md.startswith(d):
                     return serder
-            return self.kramit(serder, kwa)
+            if persist:
+                return self.kramit(serder, kwa)
+            return self.kramit(serder, kwa, persist=False)
         return serder  # KRAM disabled for all messages return message for further processing
 
 
@@ -1190,7 +1209,7 @@ class Kramer:
         return (helping.fromIso8601(cache.mdt)
                 + datetime.timedelta(milliseconds=cache.d + cache.ml))
 
-    def kramit(self, msg, kwa=None):
+    def kramit(self, msg, kwa=None, *, persist=True):
         """Core KRAM processing logic.
 
         Implements timeliness cache checking, auth type detection,
@@ -1205,6 +1224,9 @@ class Kramer:
             msg (SerderKERI): message instance
             kwa (dict | None): parser exts / attachment dict; normalized and
                 otherwise mutated in place (e.g. seal and lsgs folding).
+            persist (bool): False is for the ``qry`` and ``rpy`` of an
+                application route. Repeats are then left to that application,
+                and one delivery must carry the complete signature threshold.
 
         Returns:
             SerderKERI: the message if it passes KRAM
@@ -1222,6 +1244,8 @@ class Kramer:
 
         senderId = msg.pre
         msgType = msg.ilk
+        if not persist and msgType not in (Ilks.qry, Ilks.rpy):
+            raise KramError("KRAM without storage requires a query or reply")
         msgId = msg.said
         route = msg.route
         mdts = msg.stamp
@@ -1254,7 +1278,7 @@ class Kramer:
         # Non-transactioned-exchange message is checked against the message-ID-based cache database.
         if not exId:
             key = (senderId, msgId)
-            cache = self.db.kramMSGC.get(key)
+            cache = self.db.kramMSGC.get(key) if persist else None
 
             if cache:  # Existing message-ID-cache processing logic.
                 # Strict monotonic check blocks retrograde/equal replays early.
@@ -1383,18 +1407,28 @@ class Kramer:
             else:  # New cache logic when no existing cache is found for (AID.MID)
                 cacheTypeRecord = self._fetchCacheType(msgType, route)
 
+                rdt = helping.fromIso8601(
+                    helping.nowIso8601()).timestamp() * 1000  # ms
+                if not persist:
+                    # A stale message must not make us fetch KEL events. The long
+                    # lag is the widest bound; the exact one is checked below.
+                    if not (rdt - cacheTypeRecord.d - cacheTypeRecord.ll
+                            <= mdt <= rdt + cacheTypeRecord.d):
+                        return None
+
                 kever = self.db.kevers.get(senderId)
                 if kever is None:
                     # Append the cue for the keystate retrieval notification including the senderID
+                    sn = None if persist else 0
                     self.cues.append({
                         "kin": "keystate",
                         "aid": senderId,
-                        "sn": None,
+                        "sn": sn,
                     })
                     logger.info(
                         "Cueing keystate retrieval: missing KEL for sender=%s, current_sn=%s",
                         senderId,
-                        None,
+                        sn,
                     )
                     raise MissingSenderKeyStateError(
                         f"Sender KEL unavailable for {senderId}")
@@ -1417,13 +1451,18 @@ class Kramer:
                     pml = cacheTypeRecord.psl
 
                 # Timeliness check (millisecond units)
-                rdt = helping.fromIso8601(
-                    helping.nowIso8601()).timestamp() * 1000  # ms
-
                 # We can check timeliness here because we perform this for all auth types and the only difference is
                 # the value of ml based on the auth type.
                 if not (rdt - d - ml) <= mdt <= (rdt + d):
                     return None  # outside timeliness window
+
+                if (not persist and authType != AuthTypes.AttachedSealReference
+                        and self._signedOnlyByUnseenKeys(senderId, kever, kwa)):
+                    sn = kever.sn + 1  # only the next event, never a distant claim
+                    error = MissingSenderKeyStateError(
+                        f"Sender KEL unavailable for {senderId} at sn={sn}")
+                    self._cueMissingSenderKeyState(senderId, sn, error)
+                    raise error
 
                 # Validate/verify by auth type
                 if authType == AuthTypes.AttachedSealReference:
@@ -1442,6 +1481,9 @@ class Kramer:
                         self._verifyAttachedSigs(
                             msg=msg, senderId=senderId, kever=kever, kwa=kwa)
 
+                    if not persist:
+                        return msg
+
                     # Create cache and accept
                     mcr = MsgCacheRecord(
                         mdt=mdts, d=d, ml=ml, pml=pml,
@@ -1456,6 +1498,9 @@ class Kramer:
 
                     if not sigResult.verified:
                         return None
+
+                    if not persist:
+                        return msg
 
                     # Create cache and accept
                     mcr = MsgCacheRecord(
@@ -1472,6 +1517,11 @@ class Kramer:
                     if not sigResult.verified:
                         return None  # no sigs verified at all
 
+                    sigIndices = [sig.index for sig in sigResult.sigers]
+                    satisfied = kever.tholder and kever.tholder.satisfy(indices=sigIndices)
+                    if not persist:
+                        return msg if satisfied else None
+
                     # Create cache entry (at least one sig verified)
                     mcr = MsgCacheRecord(
                         mdt=mdts, d=d, ml=ml, pml=pml,
@@ -1479,9 +1529,7 @@ class Kramer:
                     self.db.kramMSGC.pin(key, mcr)
 
                     # Check if threshold is immediately satisfied
-                    sigIndices = [sig.index for sig in sigResult.sigers]
-
-                    if kever.tholder and kever.tholder.satisfy(indices=sigIndices):
+                    if satisfied:
                         return msg
 
                     # Threshold not met, store partials for accumulation

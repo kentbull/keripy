@@ -24,7 +24,7 @@ from ..kering import (Kinds, Ilks, versify,
 
 from ..core import (Salter, SealEvent, SealSource,
                     TraitDex, MtrDex, ample, verifySigs,
-                    query as queryCore, messagize as coreMessagize)
+                    query as queryCore, reply, messagize as coreMessagize)
 
 from ..db import (Baser, Broker, Komer, LMDBer,
                   Suber, OnSuber, CatCesrSuber, IoDupSuber,
@@ -1752,17 +1752,31 @@ class Tevery:
 
         elif route == "tsn":
             ri = qry["ri"]
+            src = qry["src"]
             if ri in self.tevers:
                 tever = self.tevers[ri]
-                tsn = tever.state()
-                self.cues.push(dict(kin="reply", route="/tsn/registry", data=asdict(tsn), dest=source))
+                self._cueReply("/tsn/registry", tever.state(), src, source, serder)
 
                 if vcpre := qry["i"]:
-                    tsn = tever.vcState(vci=vcpre)
-                    self.cues.push(dict(kin="reply", route="/tsn/credential", data=asdict(tsn), dest=source))
+                    self._cueReply("/tsn/credential", tever.vcState(vci=vcpre),
+                                   src, source, serder)
 
         else:
             raise ValidationError("invalid query message {} for evt = {}".format(ilk, ked))
+
+    def _cueReply(self, route, tsn, src, source, query):
+        """Cue a transaction state reply in the shape Kevery uses for key state.
+
+        Parameters:
+            route (str): reply route without its trailing attester AID
+            tsn (RegStateRecord | VcStateRecord): transaction state notice
+            src (str): qb64 AID of the attester asked, which signs the reply
+            source (Matter): identifier of the querier
+            query (SerderKERI): query being answered; sets version and kind"""
+        rserder = reply(route=f"{route}/{src}", data=asdict(tsn), pre=src,
+                        version=query.pvrsn, kind=query.kind)
+        self.cues.push(dict(kin="reply", src=src, route=route, serder=rserder,
+                            dest=source.qb64))
 
 
     def registerReplyRoutes(self, router):

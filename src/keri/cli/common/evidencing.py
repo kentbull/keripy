@@ -134,13 +134,11 @@ def acquire(owner, registries, operation, xid, source):
                     owner.check()
                     operation.complete(xid)
                     client.service()
-                    if getattr(client.connector, 'error', None):
-                        raise client.connector.error
-                    if client.connector.cutoff and not client.responses:
-                        client.respondent.close()
-                        client.serviceResponse()  # Settle a valid EOF-delimited response before refusing closure.
+                    if client.cutoff and not client.responses:
+                        client.service()  # Settle what arrived before the peer closed.
                         if not client.responses:
-                            raise ConnectionError('evidence HTTPS connection closed before a response')
+                            raise client.error or ConnectionError(
+                                'evidence HTTPS connection closed before a response')
                     if not client.responses:
                         owner.check()
                         operation.complete(xid)
@@ -151,9 +149,9 @@ def acquire(owner, registries, operation, xid, source):
             owner.check()
             operation.complete(xid)
             status = response['status']
-            if response.get('errored'):
-                raise ValidationError('malformed evidence HTTP response')
             if status == 200:
+                if response.get('errored'):
+                    raise ValidationError('malformed evidence HTTP response')
                 if receive(owner.hby, owner.rgy, registry, response['body'], response['headers']):
                     break
                 waiting = 'older_prefix'

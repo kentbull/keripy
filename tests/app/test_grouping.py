@@ -2304,7 +2304,7 @@ def _coordination(ghab):
     """Return one group-authored v2 query and one group-authored v2 Grant stream."""
     from keri.acdc import ipexing
 
-    qwire = ghab.endorse(_dhQuery(ghab.pre), last=True, framed=True, gvrsn=Vrsn_2_0)
+    qwire = ghab.endorse(_dhQuery(ghab.pre), last=False, framed=True, gvrsn=Vrsn_2_0)
     grant, atc = ipexing.grant(ghab, recp=ghab.mhab.pre, message="",
                                kind=Kinds.json, gvrsn=Vrsn_2_0)
     return bytes(qwire), grant.raw + bytes(atc)
@@ -2366,7 +2366,7 @@ def test_multisig_v2_coordination_routes_reject_malformed(mockHelpingNowUTC):
         assert mux.validate(wrapper("/multisig/ipex-proof", dict(gid=ghab2.pre, grant=grant.said)),
                             nests=nested(gwire))[0] == grant.said
         member = ghab2.mhab.endorse(
-            _dhQuery(ghab2.mhab.pre), last=True, framed=True, gvrsn=Vrsn_2_0)
+            _dhQuery(ghab2.mhab.pre), last=False, framed=True, gvrsn=Vrsn_2_0)
         rpy = ghab2.mhab.reply(route="/test/rpy", data=dict(i=ghab2.pre), framed=True,
                                version=Vrsn_2_0, kind=Kinds.json, gvrsn=Vrsn_2_0)
         refused = [

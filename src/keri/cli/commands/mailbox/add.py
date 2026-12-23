@@ -122,8 +122,7 @@ class AddDoer(doing.DoDoer):
             msg = self.hab.replyEndRole(cid=self.hab.pre, role=Roles.mailbox)
             self.witpub.msgs.append(dict(pre=self.hab.pre, msg=bytes(msg)))
 
-            while not self.witpub.cues:
-                yield self.tock
+            yield from self.witpub.published(self.tock)
 
             print(f"Mailbox {self.mailbox} added for {self.hab.name}")
 

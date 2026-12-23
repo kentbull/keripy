@@ -90,6 +90,38 @@ def test_tcp_stream_peer_close_after_drain_is_complete():
                 sender.client.close()
 
 
+def test_tcp_stream_drains_after_peer_stops_sending():
+    """A peer that only closes its send side still receives the whole stream."""
+    payload = b"CESR stream"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(2)
+        sender = agenting.TCPStreamMessenger(
+            hab=None, wit="peer", url=f"tcp://127.0.0.1:{listener.getsockname()[1]}",
+            msg=payload)
+        client = sender.client
+        try:
+            client.reopen()
+            deadline = time.monotonic() + 2
+            while not client.serviceConnect() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(2)
+                peer.shutdown(socket.SHUT_WR)
+                while not client.cutoff and time.monotonic() < deadline:
+                    client.serviceReceives()
+                assert client.cutoff and client.txbs
+                sender.recur(tyme=0.0)  # receive EOF is not a failure, so this does not raise
+
+                client.serviceSends()
+                assert peer.recv(1024) == payload
+                assert sender.recur(tyme=0.0) is True
+        finally:
+            client.close()
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1:1234", "tcp://127.0.0.1",
                                  "tcp://user@127.0.0.1:1234", "tcp://127.0.0.1:1234/path"],
                          ids=["wrong-scheme", "missing-port", "credentials", "path"])

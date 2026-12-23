@@ -83,7 +83,7 @@ class GroupUnblind:
             data = body.sad.get('q' if field == 'qry' else 'a', {})
             if body.ilk != field or body.route != self.owner.unblind.Route or data.get('x') != self.operation:
                 return False
-            allowed = ('serder', 'tsgs', 'lsgs', 'nests', 'local') if field == 'qry' else (
+            allowed = ('serder', 'tsgs', 'nests', 'local') if field == 'qry' else (
                 'serder', 'tsgs', 'bsqs', 'bsss', 'local')
         if any(value for key, value in vars(child).items() if key not in allowed):
             return False

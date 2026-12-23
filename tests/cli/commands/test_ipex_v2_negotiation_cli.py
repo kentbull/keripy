@@ -217,7 +217,7 @@ def test_installed_finite_delivery_sends_signed_bytes_to_real_http_endpoint(tmp_
             if outcome in ('timeout', 'cancel'):
                 assert closed.wait(1), 'timeout/cancellation must close the actual client connection'
             if outcome != 'cancel':
-                assert ('before --timeout' if outcome == 'timeout' else f'HTTP submission failed with status {outcome}') in result
+                assert ('before --timeout' if outcome == 'timeout' else f'HTTP submission failed: HTTP response status {outcome} ') in result
                 assert 'locally_accepted' not in result
             # Reopening both real owners in-process also detects leaked LMDB handles after cancellation.
             hby = setupHby(name=alice[0][1], base=alice[0][3], noPrompt=True, version=Vrsn_2_0)

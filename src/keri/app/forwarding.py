@@ -95,8 +95,8 @@ class Poster(doing.DoDoer):
                         while not transport.done:
                             yield tock
                         for child in children:
-                            if isinstance(child, HTTPStreamMessenger) and not 200 <= child.rep.status < 300:
-                                raise ConfigurationError(f'HTTP submission failed with status {child.rep.status}')
+                            if isinstance(child, HTTPStreamMessenger) and child.failed:
+                                raise ConfigurationError(f'HTTP submission failed: {child.error}')
                     finally:
                         self.remove([transport])
                     self.cues.append(dict(dest=recp, topic=tpc, said=srdr.said))
@@ -216,6 +216,15 @@ class Poster(doing.DoDoer):
                     self.cues.append(cue)
             yield tock
 
+    @staticmethod
+    def _settle(witer, tock):
+        """Wait until witer has sent its messages. Raises ConfigurationError, which
+        deliverDo logs without a completion cue, when its transport failed first."""
+        while not witer.idle:
+            if witer.failed:
+                raise ConfigurationError(f"delivery to {witer.wit} failed: {witer.error}") from witer.error
+            yield tock
+
     def sendDirect(self, hab, ends, serder, atc, tock=None):
         tock = self.deliverTock if tock is None else tock
         for ctrl, locs in ends.items():
@@ -228,10 +237,10 @@ class Poster(doing.DoDoer):
             witer.msgs.append(bytearray(msg))  # make a copy
             self.extend([witer])
 
-            while not witer.idle:
-                _ = (yield tock)
-
-            self.remove([witer])
+            try:
+                yield from self._settle(witer, tock)
+            finally:
+                self.remove([witer])
 
     def forward(self, hab, ends, recp, serder, atc, topic, gvrsn=None, tock=None):
         tock = self.deliverTock if tock is None else tock
@@ -263,8 +272,10 @@ class Poster(doing.DoDoer):
         witer.msgs.append(bytearray(msg))  # make a copy
         self.extend([witer])
 
-        while not witer.idle:
-            _ = (yield tock)
+        try:
+            yield from self._settle(witer, tock)
+        finally:
+            self.remove([witer])
 
     def forwardToWitness(self, hab, ends, recp, serder, atc, topic, gvrsn=None, tock=None):
         tock = self.deliverTock if tock is None else tock
@@ -296,8 +307,10 @@ class Poster(doing.DoDoer):
         witer.msgs.append(bytearray(msg))  # make a copy
         self.extend([witer])
 
-        while not witer.idle:
-            _ = (yield tock)
+        try:
+            yield from self._settle(witer, tock)
+        finally:
+            self.remove([witer])
 
 
 class StreamPoster:

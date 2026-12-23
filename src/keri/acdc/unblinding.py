@@ -7,17 +7,16 @@ Applications own delivery, ordinary dependency acquisition and final Admit.
 
 from collections import deque
 from copy import deepcopy
-from datetime import timedelta
 
-from ..core import (Blinder, BlindState, BoundState, Diger, Number, Parser,
+from ..core import (Blinder, BlindState, BoundState, Number, Parser,
                     Prefixer, SealSource, messagize, query, reply)
 from ..core.parsing import MsgParseDom
 from ..core.eventing import verifySigs
 from ..db import fetchTsgs
 from ..kering import (Ilks, Kinds, MissingOpeningError, MissingSignatureError, ValidationError,
                        Vrsn_2_0)
-from ..peer.exchanging import (serializeParsedSubstream, verify, verifyAttachments,
-                               verifyQueryAttachments)
+from ..peer.exchanging import (authenticateAuxiliary, serializeParsedSubstream, verify,
+                               verifyAttachments)
 from . import chaining
 from ..recording import ExchangeRegistryStateRecord
 from .regeventing import (_verifyAnchorCouple, vet, vetBlind, vetBound)
@@ -119,8 +118,7 @@ class Unblind:
 
     def _signed(self, message, *, nests=(), openings=()):
         """Attach selected evidence to the habitat's ordinary endorsement."""
-        parsed = self._parse(self.hab.endorse(message, last=message.ilk == Ilks.qry,
-                                             gvrsn=Vrsn_2_0))
+        parsed = self._parse(self.hab.endorse(message, gvrsn=Vrsn_2_0))
         parsed.nests.extend(nests)
         for opening in openings:
             (parsed.bsss if opening.clan is BoundState else parsed.bsqs).append(opening.data)
@@ -369,16 +367,10 @@ class Unblind:
         xid = data["x"]
         if xid in self._operations or serder.pre == self.hab.pre:
             return False
-        now, db = helping.nowUTC(), self.hab.db
+        now = helping.nowUTC()
         self._queries = {x: item for x, item in self._queries.items() if now < item[1]}
-        # Normal KRAM dispatch delivered the full verified query. MSGC supplies
-        # timing only; cache presence alone is not proof of authentication.
-        cache = db.kramMSGC.get((serder.pre, serder.said))
-        if cache is None:
-            raise ValidationError("waiting unblind query requires KRAM admission")
-        expiry = helping.fromIso8601(cache.mdt) + timedelta(milliseconds=cache.d + cache.ml)
         matches = []
-        for (_, _, said), _ in db.kramTMSC.getTopItemIter(keys=(self.hab.pre, xid)):
+        for (_, _, said), _ in self.hab.db.kramTMSC.getTopItemIter(keys=(self.hab.pre, xid)):
             context = self.exc.presentationContext(said, xid=xid,
                 sender=self.hab.pre, recipient=serder.pre)
             if context is not None and set(data["re"]).issubset(context[2]):
@@ -391,9 +383,7 @@ class Unblind:
                     or any(not isinstance(said, str) for said in saids)
                     or len(set(saids)) != len(saids)):
                 raise ValidationError("unblind events must be distinct nonempty lists")
-        expiry = min(expiry, self.exc.exchangeDeadline(grant))
-        if now >= expiry:
-            raise ValidationError("waiting unblind query has expired")
+        expiry = self.exc.exchangeDeadline(grant)  # presentationContext checked it is ahead
         previous = self._queries.get(xid)
         if previous is not None:
             if previous[0] != grant.said or previous[2].raw != serder.raw:
@@ -402,17 +392,15 @@ class Unblind:
         self._queries[xid] = (grant.said, expiry, serder, deepcopy(attachments))
         return True
 
-    def processQuery(self, serder, *, lsgs=None, tsgs=None, sigers=None, cigars=None, nests=None, **kwa):
+    def processQuery(self, serder, *, tsgs=None, cigars=None, nests=None, **kwa):
         """Authenticate before accepting requested public evidence or disclosing."""
         if serder.ilk != Ilks.qry or serder.sad.get("rr") != self.Route:
             raise ValidationError("invalid unblind query or return route")
-        if any(value for key, value in kwa.items() if key not in ("local", "source")):
+        if any(value for key, value in kwa.items()
+               if key not in ("local", "source", "sigers", "lsgs")):
             raise ValidationError("unblind query carries unsupported attachments")
-        if not verifyQueryAttachments(self.exc.hby, serder, lsgs=lsgs,
-                                       tsgs=tsgs, sigers=sigers, cigars=cigars):
-            raise MissingSignatureError("unblind query lacks the disclosee signature threshold")
-        if self._deferQuery(serder, dict(lsgs=lsgs, tsgs=tsgs, sigers=sigers,
-                                       cigars=cigars, nests=nests)):
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
+        if self._deferQuery(serder, dict(tsgs=tsgs, cigars=cigars, nests=nests)):
             return
         own = self.group and serder.pre == self.hab.pre
         op, requested, disclosure = self._preflight(serder, "q", 'recipient' if own else 'sender', own=own)
@@ -423,14 +411,7 @@ class Unblind:
         if own:
             self._queryEvidence(op, requested, nests or [])
             self._current(op)
-            groups = [group for group in tsgs or [] if group[0].qb64 == self.hab.pre]
-            if not groups:
-                kever = self.hab.kever
-                groups = [(pre, Number(sn=kever.lastEst.s), Diger(qb64=kever.lastEst.d), signatures)
-                          for pre, signatures in lsgs or [] if pre.qb64 == self.hab.pre]
-            groups, _, _, _, _ = verifyAttachments(self.exc.hby, serder, tsgs=groups)
-            if not groups:
-                raise MissingSignatureError("own group query lacks its verified signature threshold")
+            groups, _, _, _, _ = verifyAttachments(self.exc.hby, serder, tsgs=tsgs)
             self._groupMessage(op, 'query', serder, groups, nests=nests or [])
             return
         self._receiveEvents(requested, nests or [])
@@ -482,7 +463,7 @@ class Unblind:
             raise ValidationError("unblind contribution requires a local group member")
         parsed = self._parse(proposal)
         isquery = parsed.serder.ilk == Ilks.qry
-        allowed = ('serder', 'tsgs', 'lsgs', 'nests') if isquery else ('serder', 'tsgs', 'bsqs', 'bsss')
+        allowed = ('serder', 'tsgs', 'nests') if isquery else ('serder', 'tsgs', 'bsqs', 'bsss')
         if (parsed.serder.ilk not in (Ilks.qry, Ilks.rpy)
                 or any(value for key, value in vars(parsed).items() if key not in allowed)):
             raise ValidationError("unblind proposal must be one signed query or reply with its exact evidence")
@@ -497,13 +478,9 @@ class Unblind:
         if op['proposal'] is not None and op['proposal'] != parsed.serder.raw:
             raise ValidationError("unblind proposal body is already frozen")
         kever = self.hab.kever
-        groups = list(parsed.tsgs)
-        if isquery:
-            groups.extend((pre, Number(sn=kever.lastEst.s), Diger(qb64=kever.lastEst.d), signatures)
-                          for pre, signatures in parsed.lsgs)
-        if not groups:
+        if not parsed.tsgs:
             raise ValidationError("unblind proposal lacks a group member signature")
-        for pre, number, diger, sigers in groups:
+        for pre, number, diger, sigers in parsed.tsgs:
             if (pre.qb64 != self.hab.pre or number.sn != kever.lastEst.s
                     or diger.qb64 != kever.lastEst.d):
                 raise ValidationError("unblind proposal has different group establishment keys")
@@ -520,12 +497,12 @@ class Unblind:
                 raise ValidationError("reply is not the minimum current-state suffix")
         if op['contribution'] is not None:
             retained = self._parse(op['contribution'])
-            if serializeParsedSubstream(dict(vars(parsed), tsgs=[], lsgs=[])) != serializeParsedSubstream(
-                    dict(vars(retained), tsgs=[], lsgs=[])):
+            if serializeParsedSubstream(dict(vars(parsed), tsgs=[])) != serializeParsedSubstream(
+                    dict(vars(retained), tsgs=[])):
                 raise ValidationError("unblind proposal evidence bytes are already frozen")
         if op['contribution'] is None:
             # Carry the exact approved proof bytes; only our signature is new.
-            local = self._parse(self.hab.endorse(parsed.serder, last=isquery, gvrsn=Vrsn_2_0))
+            local = self._parse(self.hab.endorse(parsed.serder, gvrsn=Vrsn_2_0))
             local.bsqs, local.bsss, local.nests = parsed.bsqs, parsed.bsss, parsed.nests
             if isquery:
                 op['requested'] = {regid: list(saids) for regid, saids in selected.items()}
@@ -569,6 +546,7 @@ class Unblind:
         if attachments is None or any(value for key, value in attachments.items()
                 if key not in ("bsqs", "bsss", "sigers", "local")):
             raise ValidationError("unblind reply carries unsupported attachments")
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
         own = self.group and serder.pre == self.hab.pre
         op, selected, nests = self._preflight(serder, "a", 'sender' if own else 'recipient', own=own)
         if own and (op['proposal'] != serder.raw or not op['requestedByPeer']):
@@ -610,14 +588,13 @@ class Unblind:
         if field == 'query' and op[field] is not None:
             return  # Emit the query once; start() returns the same aggregate for explicit retries.
         if op[field] is None:
-            auth = dict(lsgs=[(group[0], group[3]) for group in groups]) if field == 'query' else dict(tsgs=groups)
-            frame = self._parse(messagize(serder, **auth, gvrsn=Vrsn_2_0))
+            frame = self._parse(messagize(serder, tsgs=groups, gvrsn=Vrsn_2_0))
             frame.nests = [MsgParseDom(**nest) if isinstance(nest, dict) else nest for nest in nests]
             for opening in openings:
                 (frame.bsss if opening.clan is BoundState else frame.bsqs).append(opening.data)
             op[field] = bytes(serializeParsedSubstream(frame))
         # Elect from the frozen aggregate, not later signatures absent from its wire.
-        pre, number, digest, sigers = groups[0] if field == 'query' else self._parse(op[field]).tsgs[0]
+        pre, number, digest, sigers = self._parse(op[field]).tsgs[0]
         _, verfers = self.hab.db.resolveVerifiers(pre=pre.qb64, sn=number.sn, dig=digest.qb64)
         contribution = self.hab.mhab.kever.fetchLatestContribTo(verfers=verfers)
         if contribution is not None and contribution[1] == min(siger.index for siger in sigers):

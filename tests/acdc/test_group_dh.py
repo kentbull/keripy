@@ -32,14 +32,13 @@ def parsed(wire):
     return Parser(version=V2).parseOne(ims=bytearray(wire), processive=False)
 
 
-def signed(message, members, *, nests=None, last=False):
+def signed(message, members, *, nests=None):
     """Compose ordinary signatures; production KRAM/Revery owns their acceptance."""
     hab = members[0].hab
     sigers = [sig for member in members for sig in member.hab.sign(message.raw)]
-    kwa = (dict(lsgs=[(hab.kever.prefixer, sigers)]) if last else
-           dict(tsgs=[(hab.kever.prefixer, Number(sn=hab.kever.lastEst.s),
-                       Diger(qb64=hab.kever.lastEst.d), sigers)]))
-    return messagize(message, nests=nests, gvrsn=V2, **kwa)
+    tsgs = [(hab.kever.prefixer, Number(sn=hab.kever.lastEst.s),
+             Diger(qb64=hab.kever.lastEst.d), sigers)]
+    return messagize(message, tsgs=tsgs, nests=nests, gvrsn=V2)
 
 
 @contextmanager
@@ -86,7 +85,7 @@ def groups(enabled=True, size=2, lead=0, count=1, approve=True):
         for side in allmembers:
             side.dh = Dhke(side.hab, side.exc)
             side.kvy.qvy = side.dh
-            side.hby.rtr.addRoute(Dhke.Route, side.dh)
+            side.hby.rtr.addRoute(Dhke.Route, side.dh, attachments=True)
         issuers, issuees = parties
         registrar = Registrar(issuers[lead].rgy)
         registries = [registrar.makeRegistry(f'fresh-{n}', issuers[lead].hab.pre) for n in range(count)]
@@ -162,6 +161,10 @@ def exchange(setup):
         assert side.dh._operations[setup.xid]['query'] is None
         receive(side, other)
     query = left.dh.start(setup.grant.said)
+    # The peer gets one establishment group (-C## -X##) that holds both signatures.
+    message = parsed(query).serder
+    assert query == signed(message, [left, voter])
+    assert query[message.size:][:2] == b'-C' and query[message.size:][4:6] == b'-X'
     assert not any(side.dh.peerQueried(setup.xid) for side in issuees)
     for side in issuees:
         receive(side, query)
@@ -170,6 +173,8 @@ def exchange(setup):
     assert all(root(side, setup) is None for side in setup.members)
     proposal = right.dh.cues.popleft()
     assert proposal['kin'] == 'sign'
+    receive(right, query)  # The peer resends while our members are still signing.
+    assert not right.dh.cues
     voter = issuees[setup.lead + 1]
     other = voter.dh.contribute(setup.xid, proposal['msg'])
     for side in (right, voter):
@@ -459,7 +464,7 @@ def test_two_groups_issue_same_grant_then_explicitly_copy_root(fakeHelpingClock)
             assert qcue['kin'] == 'query' and qcue['dest'] == recipient.hab.pre
             assert requesters[1].unblind.start(group_grant.said) == qcue['msg']
             assert parsed(qcue['msg']).serder.raw == qframe.serder.raw
-            assert {sig.index for _, sigs in parsed(qcue['msg']).lsgs for sig in sigs} == {0, 1}
+            assert {sig.index for _, _, _, sigs in parsed(qcue['msg']).tsgs for sig in sigs} == {0, 1}
 
             # Both groups authenticate exact aggregates; each rootless requester independently finishes.
             for side in h.issuees:
@@ -534,7 +539,7 @@ def test_group_contribution_refusals_create_no_private_keys_or_roots(fault, fake
                 member.dh.start(h.grant.said)
         else:
             if fault == 'forged':
-                proposal = member.hab.endorse(parsed(proposal).serder, last=True, gvrsn=V2)
+                proposal = member.hab.endorse(parsed(proposal).serder, last=False, gvrsn=V2)
             elif fault in ('changed', 'scope'):
                 if fault == 'changed':
                     member.dh.contribute(h.xid, proposal)
@@ -543,7 +548,7 @@ def test_group_contribution_refusals_create_no_private_keys_or_roots(fault, fake
                     sad['q']['pk'] = {}
                 else:
                     sad['dt'] = '2026-01-01T00:00:00.000000+00:00'
-                proposal = lead.hab.endorse(SerderKERI(sad=sad, makify=True), last=True, gvrsn=V2)
+                proposal = lead.hab.endorse(SerderKERI(sad=sad, makify=True), last=False, gvrsn=V2)
             elif fault == 'abandoned':
                 member.dh.abandon(h.xid)
             elif fault == 'restart':
@@ -619,7 +624,7 @@ def test_removed_custodian_refuses_without_automatic_replacement(role):
             with pytest.raises(ValidationError, match='no longer authorized'):
                 members[1].dh.contribute(h.xid, proposal)
         else:
-            receive(members[1], signed(parsed(proposal).serder, h.issuers[:2], last=True))
+            receive(members[1], signed(parsed(proposal).serder, h.issuers[:2]))
             assert not members[1].dh.cues
         assert all(root(side, h) is None for side in h.members)
         lead.dh.abandon(h.xid)
@@ -631,15 +636,14 @@ def test_later_low_order_registry_key_never_partially_retains_group_roots(field)
         issuer, issuee = h.issuers[0], h.issuees[0]
         partial = issuer.dh.start(h.grant.said)
         message = parsed(partial).serder
-        query = signed(message, h.issuers, last=True)
+        query = signed(message, h.issuers)
         receive(issuer, query)
         if field == 'a':
             receive(issuee, query)
             message = parsed(issuee.dh.cues.popleft()['msg']).serder
         sad = deepcopy(message.sad)
         sad[field]['pk'][h.registries[-1].regk] = Matter(raw=bytes(32), code=MtrDex.X25519).qb64
-        wire = signed(SerderKERI(sad=sad, makify=True), h.issuers if field == 'q' else h.issuees,
-                      last=field == 'q')
+        wire = signed(SerderKERI(sad=sad, makify=True), h.issuers if field == 'q' else h.issuees)
         receive(issuee if field == 'q' else issuer, wire)
         assert all(side.hab.mgr.getRegistryRoot(side.hab.pre, reg.regk) is None
                    for side in h.members for reg in h.registries)
@@ -664,7 +668,7 @@ def test_restarted_lead_cannot_accept_old_threshold_reply():
     with groups() as h:
         issuer, issuee = h.issuers[0], h.issuees[0]
         proposal = issuer.dh.start(h.grant.said)
-        query = signed(parsed(proposal).serder, h.issuers, last=True)
+        query = signed(parsed(proposal).serder, h.issuers)
         receive(issuer, query)
         receive(issuee, query)
         response = signed(parsed(issuee.dh.cues.popleft()['msg']).serder, h.issuees)

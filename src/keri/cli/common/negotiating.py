@@ -105,8 +105,8 @@ class IpexV2Negotiation(doing.DoDoer):
                         raise TimeoutError('negotiation transport did not complete before --timeout')
                     yield tock
                 for child in children:
-                    if isinstance(child, HTTPStreamMessenger) and not 200 <= child.rep.status < 300:
-                        raise ConfigurationError(f"HTTP submission failed with status {child.rep.status}")
+                    if isinstance(child, HTTPStreamMessenger) and child.failed:
+                        raise ConfigurationError(f"HTTP submission failed: {child.error}")
                 self.remove([transport])
                 transport = None
             print(json.dumps(dict(exchange=serder.said, locally_accepted=True, transmitted=args.deliver,

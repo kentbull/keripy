@@ -4290,7 +4290,9 @@ class Kevery:
             rvy (Revery): instance for reply message processing
             exc (Exchanger): instance for exchange message processing
             tvy (Tevery): instance for TEL query route processing
-            qvy: optional processor for other query routes; owns route authentication
+            qvy: optional processor for the queries of one application route,
+                named by its ``Route``; owns route authentication. KRAM stores
+                nothing for that route's peer queries and replies.
             cf (Configer): instance of configuration provider for KRAM settings
             kramer (Kramer): instance for KRAM processing
             enableKram (bool): True means create a KRAM processor when kramer
@@ -4911,7 +4913,9 @@ class Kevery:
         # Step 2: KRAM
         if self.kramer:
             self.kramer.reconcileConfig()
-            result = self.kramer.intake(serder, kwa)
+            result = (self.kramer.intake(serder, kwa, persist=False)
+                      if self._ephemeral(serder)
+                      else self.kramer.intake(serder, kwa))
             if result is None:
                 return  # message dropped or pending in KRAM
 
@@ -4927,7 +4931,8 @@ class Kevery:
                 elif kwa['sigers'] and not kwa.get('source'):
                     kwa['source'] = Prefixer(qb64=serder.pre)
 
-                if not (kwa.get('source') or kwa.get('cigars', [])):
+                if not (kwa.get('source') or kwa.get('cigars', []) or
+                        (self._ownedByQvy(serder) and kwa.get('tsgs'))):
                     raise ValidationError(
                         f"Missing attached requester source for query"
                         f" msg = {serder.pretty()}.")
@@ -4986,6 +4991,21 @@ class Kevery:
                 raise ValidationError(
                     f"Unexpected non-event message type {ilk} "
                     f"for msg={serder.pretty()}")
+
+    def _ownedByQvy(self, serder):
+        """Report whether a query or reply is on the application query route."""
+        return (self.qvy is not None and serder.ilk in (Ilks.qry, Ilks.rpy)
+                and serder.route == self.qvy.Route)
+
+    def _ephemeral(self, serder):
+        """Report whether KRAM must check a message without storing it.
+
+        A peer delivers an application query or reply complete, and the route's
+        owner decides about repeats. Our own group's message is different: it
+        arrives member by member, and KRAM collects those signatures.
+        """
+        ours = serder.pre in self.db.prefixes
+        return self._ownedByQvy(serder) and not ours
 
     def processPro(self, serder, kwa):
         """Stub: exchange proposal message; no processing yet."""

@@ -183,7 +183,7 @@ def issue_groups(tmp_path, issuers, holders, holder_public, icoordinator, hcoord
                     data = child.serder.sad['q' if packet.route.endswith('/qry') else 'a']
                     if data.get('x') != selected['xid']:
                         continue
-                    indices = {sig.index for pre, sigers in child.lsgs if pre.qb64 == side['pre'] for sig in sigers}
+                    indices = {sig.index for pre, _, _, sigers in child.tsgs if pre.qb64 == side['pre'] for sig in sigers}
                     indices.update(sig.index for pre, _, _, sigers in child.tsgs if pre.qb64 == side['pre'] for sig in sigers)
                     (queries if packet.route.endswith('/qry') else replies).append((child.serder.raw, indices))
         finally:

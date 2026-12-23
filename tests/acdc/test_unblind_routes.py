@@ -425,9 +425,8 @@ def signed(side, frame, *, indices=None):
     sigers = side.hab.sign(message.raw)
     if indices is not None:
         sigers = [sigers[index] for index in indices]
-    kwa = (dict(lsgs=[(kever.prefixer, sigers)]) if message.ilk == 'qry' else
-           dict(tsgs=[(kever.prefixer, Number(sn=kever.lastEst.s), Diger(qb64=kever.lastEst.d), sigers)]))
-    result = parsed(messagize(message, gvrsn=V2, **kwa))
+    tsgs = [(kever.prefixer, Number(sn=kever.lastEst.s), Diger(qb64=kever.lastEst.d), sigers)]
+    result = parsed(messagize(message, tsgs=tsgs, gvrsn=V2))
     for field in ('nests', 'bsqs', 'bsss', 'sscs', 'ssts', 'essrs'):
         setattr(result, field, deepcopy(getattr(frame, field)))
     return bytes(serializeParsedSubstream(result))
@@ -465,7 +464,7 @@ def test_rootless_holder_replies_only_with_explicit_held_bound_proofs():
         assert h.holder.hab.mgr.getRegistryRoot(h.holder.hab.pre, h.registry.regk) is None
 
 
-def test_partial_reply_retains_verified_proofs_until_second_signature_without_proofs(fakeHelpingClock):
+def test_reply_needs_one_complete_delivery(fakeHelpingClock):
     with presentation() as h:
         assert h.holder.route.requested(h.xid) is False
         receive(h.holder, h.verifier.route.start(h.grant.said))
@@ -475,12 +474,13 @@ def test_partial_reply_retains_verified_proofs_until_second_signature_without_pr
         with pytest.raises(ValidationError):
             h.holder.route.requested(Diger(ser=b"unapproved").qb64)
         frame = parsed(h.holder.route.cues.popleft()['msg'])
-        receive(h.verifier, signed(h.holder, frame, indices=[0]))
+        for index in (0, 1):
+            receive(h.verifier, signed(h.holder, frame, indices=[index]))
+        # Two partial deliveries from a peer never add up.
         assert not h.verifier.route.complete(h.xid)
         with pytest.raises(ValidationError):
             h.verifier.route.finish(h.xid)
-        frame.bsqs, frame.bsss = [], []
-        receive(h.verifier, signed(h.holder, frame, indices=[1]))
+        receive(h.verifier, signed(h.holder, frame))
         assert h.verifier.route.complete(h.xid)
         assert h.verifier.route.finish(h.xid)
         assert h.verifier.hby.db.exrs.get((h.grant.said, h.credential.said)).state == 'revoked'
@@ -501,11 +501,10 @@ def test_openings_exposes_only_authenticated_selected_proofs(fakeHelpingClock):
             h.holder.route.requested(Diger(ser=b"unapproved").qb64)
         frame = parsed(h.holder.route.cues.popleft()['msg'])
         receive(h.verifier, signed(h.holder, frame, indices=[0]))
-        # Partially signed proofs are retained but not yet readable.
+        # Partially signed proofs are not readable.
         with pytest.raises(ValidationError):
             h.verifier.route.openings(h.xid)
-        frame.bsqs, frame.bsss = [], []
-        receive(h.verifier, signed(h.holder, frame, indices=[1]))
+        receive(h.verifier, signed(h.holder, frame))
         openings = h.verifier.route.openings(h.xid)
         assert list(openings) == [event.said for event in h.events[1:]]
         assert {opening.said for opening in openings.values()} == {proof.said for proof in h.proofs[1:]}
@@ -520,19 +519,29 @@ def test_openings_exposes_only_authenticated_selected_proofs(fakeHelpingClock):
             h.verifier.route.openings(h.xid)
 
 
-def test_partial_kram_query_retains_nested_public_events():
+def test_query_carries_one_establishment_signature_group():
+    with presentation() as h:
+        for wire in (h.verifier.route.start(h.grant.said), h.verifier.route.requery(h.xid)):
+            frame = parsed(wire)
+            kever = h.verifier.hab.kever
+            (pre, number, diger, sigers), = frame.tsgs
+            assert (pre.qb64, number.sn, diger.qb64) == (
+                h.verifier.hab.pre, kever.lastEst.s, kever.lastEst.d)
+            assert [siger.qb64 for siger in sigers] == [
+                siger.qb64 for siger in h.verifier.hab.sign(frame.serder.raw)]
+            assert not frame.lsgs and not frame.sigers
+
+
+def test_query_with_public_events_needs_one_complete_delivery():
     with presentation(True, approve_holder=False) as h:
         frame = parsed(h.verifier.route.start(h.grant.said))
         key = (h.verifier.hab.pre, frame.serder.said)
         deadline = h.holder.exc.exchangeDeadline(h.grant)
-        receive(h.holder, signed(h.verifier, frame, indices=[0]))
-        assert not h.holder.route.cues
-        assert h.holder.rgy.store.head(h.registry.regk).qb64 == h.events[0].said
-        frame.nests = []
-        receive(h.holder, signed(h.verifier, frame, indices=[1]))
-        cache = deepcopy(h.holder.hby.db.kramMSGC.get(key))
-        assert cache is not None
-        assert not h.holder.route.cues
+        for index in (0, 1):
+            receive(h.holder, signed(h.verifier, frame, indices=[index]))
+        assert not h.holder.route._queries  # Two partial deliveries never add up.
+        receive(h.holder, signed(h.verifier, frame))
+        assert h.holder.route._queries and not h.holder.route.cues
         assert h.holder.rgy.store.head(h.registry.regk).qb64 == h.events[0].said
         h.holder.route.approve(h.grant.said)
         assert h.holder.rgy.store.head(h.registry.regk).qb64 == h.events[-1].said
@@ -540,8 +549,9 @@ def test_partial_kram_query_retains_nested_public_events():
         assert parsed(response).serder.sad['a']['re'] == {
             h.registry.regk: [event.said for event in h.events[1:]]}
         receive(h.holder, signed(h.verifier, frame))
-        assert not h.holder.route.cues
-        assert h.holder.hby.db.kramMSGC.get(key) == cache
+        assert h.holder.route.cues.popleft()['msg'] == response
+        assert h.holder.hby.db.kramMSGC.get(key) is None
+        assert h.holder.hby.db.kramPMKM.get(key) is None
         assert h.holder.exc.exchangeDeadline(h.grant) == deadline
         receive(h.verifier, response)
         assert h.verifier.route.finish(h.xid)

@@ -229,69 +229,83 @@ class Respondant(doing.DoDoer):
                 yield tock
 
             cue = self.cues.pull() # self.cues.popleft()
-            cueKin = cue["kin"]  # type or kind of cue
-            if cueKin in ("receipt",):  # cue to receipt a received event from other pre
-                serder = cue["serder"]  # Serder of received event for other pre
-                cuedKed = serder.ked
-                cuedPrefixer = Prefixer(qb64=cuedKed["i"])
-
-                # If respondant configured with list of acceptable AIDs to witness for, check them here
-                if self.aids is not None and cuedPrefixer.qb64 not in self.aids:
-                    continue
-
-                if cuedPrefixer.qb64 in self.hby.kevers:
-                    kever = self.hby.kevers[cuedPrefixer.qb64]
-                    owits = oset(kever.wits)
-                    if match := owits.intersection(self.hby.prefixes):
-                        pre = match.pop()
-                        hab = self.hby.habByPre(pre)
-                        if hab is None:
-                            continue
-
-                        raw = hab.receipt(serder, framed=True,
-                                          version=serder.pvrsn,
-                                          kind=serder.kind,
-                                          gvrsn=serder.pvrsn)
-                        rserder = SerderKERI(raw=raw)
-                        del raw[:rserder.size]
-                        self.postman.send(serder.pre, topic="receipt", serder=rserder, hab=hab, attachment=raw)
-
-            elif cueKin in ("replay",):
-                src = cue["src"]
-                dest = cue["dest"]
-                msgs = cue["msgs"]
-
-                hab = self.hby.habByPre(src)
-                if hab is None:
-                    continue
-
-                if dest not in self.hby.kevers:
-                    continue
-
-                for msg in msgs:
-                    raw = bytearray(msg)
-                    serder = SerderKERI(raw=raw)
-                    del raw[:serder.size]
-                    self.postman.send(dest, topic="replay", serder=serder, hab=hab, attachment=raw)
-
-            elif cueKin in ("reply",):
-                src = cue["src"]
-                serder = cue["serder"]
-
-                dest = cue["dest"]
-
-                if dest not in self.hby.kevers:
-                    continue
-
-                hab = self.hby.habByPre(src)
-                if hab is None:
-                    continue
-
-                atc = hab.endorse(serder, framed=False, gvrsn=serder.pvrsn)
-                del atc[:serder.size]
-                self.postman.send(hab=hab, dest=dest, topic="reply", serder=serder, attachment=atc)
-
-            else:
-                self.cues.push(cue)
+            try:
+                self.processCue(cue)
+            except Exception as ex:  # one bad cue must not end the service loop
+                logger.error("Respondant dropped cue kin=%s: %s: %s",
+                             cue.get("kin"), type(ex).__name__, ex)
+                logger.debug("dropped cue traceback", exc_info=True)
 
             yield tock
+
+    def processCue(self, cue):
+        """Send the answer to one cue to its destination's mailbox.
+
+        Raises when a value that the remote peer supplied cannot be used.
+
+        Parameters:
+            cue (dict): cue from a Kevery or Tevery"""
+        cueKin = cue["kin"]  # type or kind of cue
+        if cueKin in ("receipt",):  # cue to receipt a received event from other pre
+            serder = cue["serder"]  # Serder of received event for other pre
+            cuedKed = serder.ked
+            cuedPrefixer = Prefixer(qb64=cuedKed["i"])
+
+            # If respondant configured with list of acceptable AIDs to witness for, check them here
+            if self.aids is not None and cuedPrefixer.qb64 not in self.aids:
+                return
+
+            if cuedPrefixer.qb64 in self.hby.kevers:
+                kever = self.hby.kevers[cuedPrefixer.qb64]
+                owits = oset(kever.wits)
+                if match := owits.intersection(self.hby.prefixes):
+                    pre = match.pop()
+                    hab = self.hby.habByPre(pre)
+                    if hab is None:
+                        return
+
+                    raw = hab.receipt(serder, framed=True,
+                                      version=serder.pvrsn,
+                                      kind=serder.kind,
+                                      gvrsn=serder.pvrsn)
+                    rserder = SerderKERI(raw=raw)
+                    del raw[:rserder.size]
+                    self.postman.send(serder.pre, topic="receipt", serder=rserder, hab=hab, attachment=raw)
+
+        elif cueKin in ("replay",):
+            src = cue["src"]
+            dest = cue["dest"]
+            msgs = cue["msgs"]
+
+            hab = self.hby.habByPre(src)
+            if hab is None:
+                return
+
+            if dest not in self.hby.kevers:
+                return
+
+            for msg in msgs:
+                raw = bytearray(msg)
+                serder = SerderKERI(raw=raw)
+                del raw[:serder.size]
+                self.postman.send(dest, topic="replay", serder=serder, hab=hab, attachment=raw)
+
+        elif cueKin in ("reply",):
+            src = cue["src"]
+            serder = cue["serder"]
+
+            dest = cue["dest"]
+
+            if dest not in self.hby.kevers:
+                return
+
+            hab = self.hby.habByPre(src)
+            if hab is None:
+                return
+
+            atc = hab.endorse(serder, framed=False, gvrsn=serder.pvrsn)
+            del atc[:serder.size]
+            self.postman.send(hab=hab, dest=dest, topic="reply", serder=serder, attachment=atc)
+
+        else:
+            self.cues.push(cue)

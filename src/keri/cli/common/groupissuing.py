@@ -41,7 +41,7 @@ class _QueryProposal:
                                               else operation.grant.sad['x'])
                 and (operation.query is None or body.raw == operation.query)
                 and not any(value for key, value in vars(child).items()
-                    if key not in ('serder', 'tsgs', 'lsgs', 'local')))
+                    if key not in ('serder', 'tsgs', 'local')))
         except (KeriError, ValueError, KeyError, TypeError, AttributeError):
             return False
 
