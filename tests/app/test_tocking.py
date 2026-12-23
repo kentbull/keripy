@@ -229,7 +229,8 @@ def test_doers_schedule_their_registry_tocks():
         assert _childTocks(receiptor) == {"receiptDo": distinct["witnessReceiptor"]}
         assert receiptor.idleTock == distinct["witnessReceiptorIdle"]
         assert _childTocks(agenting.WitnessInquisitor(hby=hby)) == {
-            "msgDo": distinct["witnessInquisitor"]}
+            "msgDo": distinct["witnessInquisitor"],
+            "receiveDo": distinct["witnessInquisitor"]}
         assert _childTocks(agenting.WitnessPublisher(hby=hby)) == {
             "sendDo": distinct["witnessPublisher"]}
 

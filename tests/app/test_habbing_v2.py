@@ -17,7 +17,8 @@ from keri.help import helping
 
 from keri.core import (Kramer, Kevery, Salter, Seqner, Number,
                        Diger, Dater, Parser, SerderKERI,
-                       Tiers, MtrDex, NumDex)
+                       Tiers, MtrDex, NumDex,
+                       reply)
 
 from keri.app import (Configer, ConfigerDoer, Habery,
                       Hab, HaberyDoer, Keeper, KeeperDoer,
@@ -1158,16 +1159,15 @@ def test_cues_v2():
 
         # replay
         kvy = Kevery(db=camHab.db, lax=False, local=True)
-        replay_payload = bytearray(b"fake-replay-msgs")
+        replay_payload = [bytearray(b"fake-replay-"), bytearray(b"msgs")]
         kvy.cues.push(dict(kin="replay", msgs=replay_payload))
-        assert camHab.processCues(kvy.cues, kind=Kinds.cesr) == replay_payload
+        assert camHab.processCues(kvy.cues, kind=Kinds.cesr) == b"fake-replay-msgs"
 
         # reply
-        kvy.cues.push(dict(kin="reply",
-                           route="/end/role/add",
-                           data=dict(cid=camHab.pre,
-                                     role=Roles.controller,
-                                     eid=camHab.pre)))
+        rserder = reply(pre=camHab.pre, route=f"/ksn/{camHab.pre}",
+                        data=camHab.kever.state()._asdict(), kind=Kinds.cesr)
+        kvy.cues.push(dict(kin="reply", src=camHab.pre, route="/ksn",
+                           serder=rserder, dest=bobHab.pre))
         rpyMsg = camHab.processCues(kvy.cues, kind=Kinds.cesr)
         assert len(rpyMsg) > 0
         rpySerder = SerderKERI(raw=bytes(rpyMsg))
@@ -1184,7 +1184,7 @@ def test_cues_v2():
         assert len(wesHab.processCues(wesKvy.cues, kind=Kinds.cesr)) > 0
 
         # query
-        kvy.cues.push(dict(kin="query", pre=bobHab.pre, src=camHab.pre))
+        kvy.cues.push(dict(kin="query", q=dict(pre=bobHab.pre, src=camHab.pre, sn="1")))
         qryMsg = camHab.processCues(kvy.cues, kind=Kinds.cesr)
         assert len(qryMsg) > 0
         qrySerder = SerderKERI(raw=bytes(qryMsg))
@@ -1192,7 +1192,13 @@ def test_cues_v2():
         assert qrySerder.pvrsn == TEST_VERSION
         assert qrySerder.gvrsn == TEST_VERSION
         assert qrySerder.ked["i"] == camHab.pre
-        assert qrySerder.ked["q"]["i"] == bobHab.pre
+        assert qrySerder.ked["q"] == dict(s="1", i=bobHab.pre, src=camHab.pre)
+        assert qrySerder.ked["r"] == "logs"
+
+        # Escrows name what is missing but not who to ask, so nothing is sent.
+        kvy.cues.push(dict(kin="query", q=dict(pre=bobHab.pre, sn="1")))
+        assert camHab.processCues(kvy.cues) == b""
+        assert not kvy.cues
 
         # notice
         kvy.cues.push(dict(kin="notice", serder=camHab.iserder))

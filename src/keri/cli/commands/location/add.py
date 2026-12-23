@@ -126,8 +126,7 @@ class LocationDoer(doing.DoDoer):
 
         self.witpub.msgs.append(dict(pre=self.hab.pre, msg=bytes(msg)))
 
-        while not self.witpub.cues:
-            yield self.tock
+        yield from self.witpub.published(self.tock)
 
         print(f"Location {self.url} added for aid {eid} with scheme {up.scheme}")
 

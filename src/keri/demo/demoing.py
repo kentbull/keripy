@@ -59,7 +59,7 @@ def setupDemoController(secrecies, name="who", remotePort=5621, localPort=5620,
 
     reactor = directing.Reactor(hab=hab, client=client, indirect=indirect)
 
-    server = serving.Server(host="", port=localPort, wl=wl)
+    server = serving.Server(host="", port=localPort, wl=wl, tymeout=0.0)  # peers may stay idle
     serverDoer = serving.ServerDoer(server=server)
     directant = directing.Directant(hab=hab, server=server)
     # Reactants created on demand by directant
