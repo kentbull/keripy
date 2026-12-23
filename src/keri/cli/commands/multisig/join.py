@@ -16,7 +16,7 @@ from ...common import Parsery, setupHby, printIdentifier, parseVersion
 from ...common.witnessing import witnessAuths
 
 from ....kering import (TraitCodex, ConfigurationError,
-                        Kinds, MissingAnchorError, ValidationError, Version, Vrsn_1_0, Vrsn_2_0)
+                        Kinds, MissingAnchorError, ValidationError, Version, Versionage, Vrsn_1_0, Vrsn_2_0)
 from ....app import (HaberyDoer, MailboxDirector, WitnessInquisitor,
                      Notifier, Multiplexor, Counselor, Organizer, Poster,
                      multisigInceptExn, multisigInteractExn, multisigRotateExn,
@@ -831,14 +831,22 @@ class JoinDoer(doing.DoDoer):
                 anc = hab.endorse(rserder, framed=False, gvrsn=Vrsn_2_0)
                 self.psr.parse(ims=bytearray(anc), local=True)
             else:
-                # Create and parse the event with "their" signatures
+                # The proposal, not --version, decides how the reply's signatures are framed.
+                # As in Multiplexor, cgvrsn marks a v1 reply with v2 signature framing.
                 rserder = SerderKERI(sad=rpy)
+                if "cgvrsn" in payload and rserder.gvrsn is None:
+                    childGvrsn = Versionage(*payload["cgvrsn"])
+                else:
+                    childGvrsn = rserder.gvrsn if rserder.gvrsn else rserder.pvrsn
+                replyParser = Parser(kvy=self.hby.kvy, rvy=self.rvy, version=childGvrsn)
+
+                # Create and parse the event with "their" signatures
                 anc = bytearray(rserder.raw) + pathed["rpy"]
-                self.psr.parseOne(ims=bytes(anc))
+                replyParser.parseOne(ims=bytes(anc))
 
                 # Now sign the event and parse it with our signatures
-                anc = hab.endorse(rserder, framed=False)
-                self.psr.parseOne(ims=bytes(anc))
+                anc = hab.endorse(rserder, framed=False, gvrsn=childGvrsn)
+                replyParser.parseOne(ims=bytes(anc), local=True)
 
             smids = hab.db.signingMembers(pre=hab.pre)
             smids.remove(hab.mhab.pre)
@@ -852,29 +860,31 @@ class JoinDoer(doing.DoDoer):
                 self.psr.parse(ims=bytearray(exn.raw + atc), local=True)
                 if not self.exc.complete(exn.said):
                     raise ValidationError('KERI v2 reply approval did not authenticate local consent')
-
-                for recp in smids:  # this goes to other participants only as a signaling mechanism
-                    self.postman.send(src=hab.mhab.pre,
-                                      dest=recp,
-                                      topic="multisig",
-                                      serder=exn,
-                                      attachment=atc, stream=True, gvrsn=exn.pvrsn)
-
-                    while not self.postman.sent(said=exn.said):
-                        yield self.tock
-
-                    self.postman.cues.clear()
             else:
-                for recp in smids:  # this goes to other participants only as a signaling mechanism
-                    exn, atc = multisigRpyExn(ghab=hab, rpy=anc,
-                                              version=Vrsn_1_0,
-                                              kind=rserder.kind)
-                    self.postman.send(src=hab.mhab.pre,
-                                      dest=recp,
-                                      topic="multisig",
-                                      serder=exn,
-                                      attachment=atc,
-                                      gvrsn=exn.pvrsn)
+                exn, atc = multisigRpyExn(ghab=hab, rpy=anc,
+                                          version=Vrsn_1_0,
+                                          gvrsn=childGvrsn,
+                                          kind=rserder.kind)
+                # Record our approval, so signatures from later approvers are replayed.
+                local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + atc),
+                                                        framed=True,
+                                                        processive=False)[0]
+                self.mux.exc.logEvent(serder=local.serder, pathed=local.ptds,
+                                      tsgs=local.tsgs, cigars=local.cigars,
+                                      essrs=local.essrs)
+                self.mux.add(local.serder)
+
+            for recp in smids:  # this goes to other participants only as a signaling mechanism
+                self.postman.send(src=hab.mhab.pre,
+                                  dest=recp,
+                                  topic="multisig",
+                                  serder=exn,
+                                  attachment=atc, stream=v2, gvrsn=exn.pvrsn)
+
+                while not self.postman.sent(said=exn.said):
+                    yield self.tock
+
+                self.postman.cues.clear()
 
             while not hab.loadEndRole(cid=cid, role=role, eid=eid):
                 self.rgy.processEscrows()

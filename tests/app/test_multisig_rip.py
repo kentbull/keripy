@@ -24,27 +24,28 @@ from keri.peer.exchanging import serializeParsedSubstream
 
 
 @contextmanager
-def participant_stores(*, temp=True, base="", est_only=False, wits=()):
+def participant_stores(*, temp=True, base="", est_only=False, wits=(), version=Vrsn_2_0,
+                       threshold=2):
     with ExitStack() as stack:
         hbys = [stack.enter_context(openHby(name=f'rip-{uuid4().hex}-{i}', temp=temp, base=base,
-                                           version=Vrsn_2_0)) for i in range(3)]
-        members = [hby.makeHab(name='member', version=Vrsn_2_0, kind=Kinds.json)
+                                           version=version)) for i in range(3)]
+        members = [hby.makeHab(name='member', version=version, kind=Kinds.json)
                    for hby in hbys]
         for hby in hbys:
             for member in members:
-                Parser(kvy=hby.kvy, version=Vrsn_2_0).parse(
-                    ims=bytearray(member.msgOwnInception(gvrsn=Vrsn_2_0)), local=True)
+                Parser(kvy=hby.kvy, version=version).parse(
+                    ims=bytearray(member.msgOwnInception(gvrsn=version)), local=True)
         mids = [member.pre for member in members]
         groups = [hby.makeGroupHab(group='issuer', mhab=member, smids=mids,
-                                   isith='2', nsith='2', estOnly=est_only, wits=list(wits), toad=len(wits),
-                                   version=Vrsn_2_0, kind=Kinds.json)
+                                   isith=str(threshold), nsith=str(threshold), estOnly=est_only, wits=list(wits), toad=len(wits),
+                                   version=version, kind=Kinds.json)
                   for hby, member in zip(hbys, members)]
         inception = hbys[0].db.evts.get((groups[0].pre, groups[0].pre))
         inception_stream = messagize(inception, sigers=[hby.db.sigs.get((groups[0].pre, inception.said))[0]
-                                                       for hby in hbys[:2]],
-                                     gvrsn=Vrsn_2_0)
+                                                       for hby in hbys[:threshold]],
+                                     gvrsn=version)
         for hby, group in zip(hbys, groups):
-            Parser(kvy=hby.kvy, version=Vrsn_2_0).parse(
+            Parser(kvy=hby.kvy, version=version).parse(
                 ims=bytearray(inception_stream), local=True)
             assert group.accepted
         rgys = [Regery(hby=hby, name=hby.name, base=base, temp=temp) for hby in hbys]
@@ -80,25 +81,25 @@ def proposal(hbys, groups, *, rotate=False):
     return rip, kel, wrapper, attachments
 
 
-def processors(hby, rgy):
+def processors(hby, rgy, version=Vrsn_2_0):
     notifier = Notifier(hby=hby)
     mux = Multiplexor(hby=hby, notifier=notifier, rgy=rgy)
     exc = Exchanger(hby=hby, handlers=[])
     loadHandlers(exc, mux)
-    return notifier, mux, Parser(kvy=hby.kvy, exc=exc, rgy=rgy, version=Vrsn_2_0)
+    return notifier, mux, Parser(kvy=hby.kvy, exc=exc, rgy=rgy, version=version)
 
 
 @contextmanager
-def restart_join(hby, rgy, **options):
+def restart_join(hby, rgy, version=Vrsn_2_0, **options):
     name, base = hby.name, hby.base
     rgy.close()
     hby.close()
-    joined = JoinDoer(name=name, base=base, bran=None, group='issuer', version=Vrsn_2_0, **options)
+    joined = JoinDoer(name=name, base=base, bran=None, group='issuer', version=version, **options)
     try:
         yield joined
     finally:
         joined.notifier.noter.close()
-        if joined.rgyV2.store.opened:
+        if joined.rgyV2 is not None and joined.rgyV2.store.opened:
             joined.rgyV2.close()
         if joined.rgy.reger.opened:
             joined.rgy.close()

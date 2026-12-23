@@ -113,7 +113,7 @@ class RoleDoer(doing.DoDoer):
 
             for recp in smids:  # this goes to other participants only as a signaling mechanism
                 exn, atc = multisigRpyExn(ghab=self.hab, rpy=msg,
-                                          version=Vrsn_1_0, kind=Kinds.json)
+                                          version=Vrsn_1_0, gvrsn=parser_version, kind=Kinds.json)
                 local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + atc),
                                                         framed=True,
                                                         processive=False)[0]
