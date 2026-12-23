@@ -760,14 +760,15 @@ def test_three_later_queries_may_replace_the_first(before, fakeHelpingClock):
         *allowed, excess = streams
         if before == 0:
             issuee.dh.approve(setup.grant.said)
+        replies = []
         for number, stream in enumerate(allowed, 1):
             receive(issuee, stream)
             if number == before:
                 assert not issuee.dh.cues
                 issuee.dh.approve(setup.grant.said)
-        replies = [cue["msg"] for cue in issuee.dh.cues]
+            replies.extend(cue["msg"] for cue in issuee.dh.cues)
+            issuee.dh.cues.clear()
         assert len(replies) == 5 - max(before, 1) and len(set(replies)) == 1
-        issuee.dh.cues.clear()
         for refused in (excess, allowed[0]):  # One too many, and an older one replayed.
             receive(issuee, refused)
             assert not issuee.dh.cues
@@ -1028,3 +1029,15 @@ def test_the_first_accepted_reply_fixes_the_round(fakeHelpingClock):
         receive(issuer, resign(issuee, SerderKERI(sad=sad, makify=True)))
         assert roots(issuer, setup)[0].qb64 == first
         assert issuer.dh._operations[setup.xid]["peer"] == response.sad["a"]["pk"]
+
+
+def test_replayed_queries_queue_one_reply_between_sends(fakeHelpingClock):
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        for _ in range(500):
+            receive(issuee, stream)
+        response = issuee.dh.cues.popleft()
+        assert response["kin"] == "reply" and not issuee.dh.cues
+        receive(issuee, stream)  # Sent once, so the next copy is answered again.
+        assert list(issuee.dh.cues) == [response]

@@ -204,6 +204,11 @@ class Dhke:
         self.readHeld()
         return xid
 
+    def _cueOnce(self, cue):
+        """Cue a message unless the same one still waits to be sent."""
+        if cue not in self.cues:
+            self.cues.append(cue)
+
     @staticmethod
     def _refuseEvidence(attachments):
         """Refuse attached events and openings: a DH message carries keys only."""
@@ -339,9 +344,7 @@ class Dhke:
                 self._scheduleResend(op, FirstResendGap)
             else:
                 self._scheduleResend(op, min(2 * op["resendGap"], MaxResendGap))
-            copy = dict(kin="query", dest=op["issuee"], msg=op["query"])
-            if copy not in self.cues:  # A slow transport must not collect copies.
-                self.cues.append(copy)
+            self._cueOnce(dict(kin="query", dest=op["issuee"], msg=op["query"]))
 
     def _resign(self, op):
         """Sign the same query body, with the same date, under our rotated keys.
@@ -501,7 +504,7 @@ class Dhke:
             op["private"].clear()
         if self.group:
             # Every current member must hold every root; the custodian replicates.
-            self.cues.append(dict(kin='replicate', gid=self.hab.pre, registries=list(roots)))
+            self._cueOnce(dict(kin='replicate', gid=self.hab.pre, registries=list(roots)))
 
     def _refuseUnlessReplacing(self, serder, previous, replacements):
         """Refuse a different query that may not replace the ``previous`` one.
@@ -673,7 +676,7 @@ class Dhke:
             if self._custody(op):
                 if op['resendAt'] is None:
                     self._scheduleResend(op, FirstResendGap)
-                self.cues.append(dict(kin='query', dest=op['issuee'], msg=op['query']))
+                self._cueOnce(dict(kin='query', dest=op['issuee'], msg=op['query']))
             return
         if op["asked"] is None or op["asked"].raw != serder.raw:
             self._acceptQuery(op, serder, peer)
@@ -692,7 +695,8 @@ class Dhke:
             self._retain(op)
             op["reply"] = signed
         # Every copy of the query gets the one stored reply: the issuer may lack it.
-        self.cues.append(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
+        # Copies that arrive before it is sent share it.
+        self._cueOnce(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
 
     def _acceptQuery(self, op, serder, peer):
         """Take the peer's first query, or one that replaces the accepted query.
@@ -740,7 +744,7 @@ class Dhke:
                           if group[0].qb64 == self.hab.pre]
                 op['reply'] = bytes(messagize(serder, tsgs=groups, gvrsn=Vrsn_2_0))
             if self._custody(op):
-                self.cues.append(dict(kin='reply', dest=op['issuer'], msg=op['reply']))
+                self._cueOnce(dict(kin='reply', dest=op['issuer'], msg=op['reply']))
         elif self._custody(op) and not op["completed"]:
             op["candidates"].append(self._derive(op, peer, "issuer"))
             self._retain(op)

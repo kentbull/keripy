@@ -879,3 +879,19 @@ def test_nonzero_dh_custodian_and_ipex_v2_admit_transmitter_are_independent():
         assert custodian.dh._operations[h.xid]['custodian'] == custodian.member.pre
         assert root(custodian, h) is not None
         assert root(h.issuees[0], h) is None and root(h.issuees[2], h) is None
+
+
+def test_replayed_group_messages_queue_one_copy_between_sends(fakeHelpingClock):
+    with groups() as h:
+        lead, custodian = h.issuers[0], h.issuees[0]
+        query = signed(parsed(lead.dh.start(h.grant.said)).serder, h.issuers)
+        for _ in range(20):
+            receive(lead, query)
+        assert [cue['kin'] for cue in lead.dh.cues] == ['query']
+        for side in h.issuees:
+            receive(side, query)
+        response = signed(parsed(custodian.dh.cues.popleft()['msg']).serder, h.issuees)
+        for _ in range(20):
+            receive(custodian, response)
+            receive(custodian, query)
+        assert [cue['kin'] for cue in custodian.dh.cues] == ['replicate', 'reply']
