@@ -29,7 +29,7 @@ from ..kering import (Colds, DuplicitousRegistryError, Ilks, KeriError, Misancho
 from ..core import (Aggor, BlindState, Blinder, BoundState, Counter,
                     Codens, Diger, GenDex, Number, Pather, Prefixer, Parser,
                     Saider, SealEvent, SealSource, SerderACDC, Serdery,
-                    Texter, exchange, exchept, messagize)
+                    Texter, emptyAttachments, exchange, exchept, messagize)
 from ..peer.exchanging import verify as verifyExchange
 from ..peer.exchanging import (cloneMessage, loadParsedNestedSubstreams,
                                verifyAttachments)
@@ -167,10 +167,8 @@ def _normalizeNestedStream(stream):
                                code=Codens.NonNativeBodyGroup,
                                version=Vrsn_2_0)
 
-    # The enclosing BodyWithAttachmentGroup bounds the node, so an artifact
-    # without attachments is just its body; never add a placeholder group.
     nested = bytearray(body)
-    nested.extend(atc)
+    nested.extend(atc or emptyAttachments(Vrsn_2_0))
 
     # Return the body and attachments
     return Counter.enclose(qb64=nested,

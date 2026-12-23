@@ -19,7 +19,7 @@ from ..core import (Counter, Pather, Dater, Diger, Number,
                     Serder, SerderKERI, Texter,
                     Saids, Codens, BlindState, BoundState, FirstSeen,
                     SealSource, SealEvent, SealKind, TypeMedia, Parser,
-                    messagize,
+                    messagize, emptyAttachments,
                     verifySigs)
 from ..help import helping
 from ..recording import DhkeRoundRecord
@@ -1774,11 +1774,10 @@ def serializeParsedSubstream(parsed, gvrsn=Vrsn_2_0):
                                    code=Codens.NonNativeBodyGroup,
                                    version=gvrsn)
 
-        # Same layout as messagize(nested=True): groups follow the body
-        # directly, and a node without attachments is just its body.
+        # Same layout as messagize(nested=True): groups follow the body directly.
+        attachments = b"".join(nests) + extra
         nested = bytearray(body)
-        nested.extend(b"".join(nests))
-        nested.extend(extra)
+        nested.extend(attachments or emptyAttachments(gvrsn))
         return Counter.enclose(qb64=nested,
                                code=Codens.BodyWithAttachmentGroup,
                                version=gvrsn)

@@ -4,7 +4,7 @@ from hio.base import doing
 from ... import Kinds, Vrsn_2_0
 from ...app import GroupHab, StreamPoster
 from ...app.agenting import HTTPStreamMessenger
-from ...core import Codens, Counter, Parser, Texter
+from ...core import Codens, Counter, Parser, Texter, emptyAttachments
 from ...kering import ConfigurationError, ExtractionError
 
 
@@ -15,6 +15,18 @@ class HttpSubmissionError(ConfigurationError):
         super().__init__(f"HTTP submission failed: {'; '.join(map(str, self.errors))}")
 
 
+# An attachment group with nothing in it, not even an empty signature group.
+EmptyGroup = Counter.enclose(qb64=b"", code=Codens.AttachmentGroup, version=Vrsn_2_0)
+
+
+def _isAttachmentGroup(frame):
+    """Return True when one attachment group spans all of ``frame``."""
+    ctr = Counter(qb64b=frame, version=Vrsn_2_0)
+    if ctr.name not in (Codens.AttachmentGroup, Codens.BigAttachmentGroup):
+        return False
+    return ctr.fullSize + ctr.byteCount() == len(frame)
+
+
 def messageParts(raw):
     """Yield v2 bodies and unchanged attachments from bare or counted messages.
 
@@ -22,6 +34,7 @@ def messageParts(raw):
     a Texter inside its message enclosure; only those wrappers are removed.
     Nested evidence and signature/opening groups remain their original bytes;
     an attachment counter replaces the outer enclosure when it owned their extent.
+    A message without attachments gets the empty ones that every parser reads.
     """
     stream = bytearray(raw)
     parser = Parser(version=Vrsn_2_0)
@@ -45,10 +58,10 @@ def messageParts(raw):
             texter = Texter(qb64b=frame, strip=True)
             if body.byteCount() != len(texter.qb64b) or texter.raw != parsed.serder.raw:
                 raise ExtractionError('counted body differs from parsed message')
-            attachments = Counter(qb64b=frame, version=Vrsn_2_0)
-            if not (attachments.name in (Codens.AttachmentGroup, Codens.BigAttachmentGroup)
-                    and attachments.fullSize + attachments.byteCount() == len(frame)):
+            if frame and not _isAttachmentGroup(frame):
                 frame = Counter.enclose(qb64=frame, code=Codens.AttachmentGroup, version=Vrsn_2_0)
+        if not frame or frame == EmptyGroup:
+            frame = emptyAttachments(Vrsn_2_0)
         yield parsed.serder, bytes(frame)
 
 

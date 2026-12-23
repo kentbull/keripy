@@ -10,7 +10,7 @@ import platform
 import tempfile
 
 import lmdb
-from keri import versify, Kinds, Vrsn_1_0
+from keri import versify, Kinds, Vrsn_1_0, Vrsn_2_0
 
 from keri.core import (Siger, Diger, Number,
                        Prefixer, Saider)
@@ -365,6 +365,15 @@ def test_clone():
         assert out.count(anc02_couple) == 1
         assert out.count(anc03_couple) == 1
         assert out.find(anc01_couple) < out.find(anc02_couple) < out.find(anc03_couple)
+
+        # An event without signature and anchor still ends in attachments
+        rot3 = dict(v=vs, i=regk.decode("utf-8"), s="3", br=[], t="rot")
+        rot3b = json.dumps(rot3, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        r3dig = Diger(ser=rot3b)
+        assert issuer.tvts.put(keys=dgKey(regk, r3dig.qb64b), val=rot3b) is True
+        assert issuer.tels.put(keys=regk, on=3, val=r3dig.qb64b)
+        assert issuer.cloneTvtAt(regk, sn=3, gvrsn=Vrsn_1_0) == rot3b + b"-VAB-AAA"
+        assert issuer.cloneTvtAt(regk, sn=3, gvrsn=Vrsn_2_0) == rot3b + b"-CAB-KAA"
 
 
 if __name__ == "__main__":

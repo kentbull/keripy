@@ -24,7 +24,8 @@ from ..kering import (Kinds, Ilks, versify,
 
 from ..core import (Salter, SealEvent, SealSource,
                     TraitDex, MtrDex, ample, verifySigs,
-                    query as queryCore, reply, messagize as coreMessagize)
+                    query as queryCore, reply, emptyAttachments,
+                    messagize as coreMessagize)
 
 from ..db import (Baser, Broker, Komer, LMDBer,
                   Suber, OnSuber, CatCesrSuber, IoDupSuber,
@@ -2694,13 +2695,15 @@ class Reger(LMDBer):
         tibs = self.tibs.get(keys=(pre, dig))
         couple = self.ancs.get(keys=dgKey(pre, dig))
 
-        if not tibs and couple is None:
-            return bytearray(rawb)
-
         _, pvrsn, _, _, body_gvrsn = smell(rawb)
+        body_gvrsn = body_gvrsn if body_gvrsn is not None else pvrsn
+        if not tibs and couple is None:
+            # The later genus wins, as in messagize.
+            return bytearray(rawb) + emptyAttachments(max(gvrsn, body_gvrsn))
+
         serder = SimpleNamespace(raw=rawb,
                                  pvrsn=pvrsn,
-                                 gvrsn=body_gvrsn if body_gvrsn is not None else pvrsn,
+                                 gvrsn=body_gvrsn,
                                  pretty=lambda: rawb[:80].decode(
                                      "utf-8", errors="replace"))
 

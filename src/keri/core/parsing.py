@@ -1804,9 +1804,8 @@ class Parser:
                                     f"group code={ctr.qb64}")
             yield  # wait until have full group size
 
-        if not gs:  # legacy placeholder: an empty group carries no signatures
-            # Accept rather than raise so previously stored nested nodes that
-            # carry -KAA still parse and re-serialize without the placeholder.
+        if not gs:  # an empty group carries no signatures
+            # A message without attachments ends in one, see emptyAttachments.
             logger.debug("Parser: ignoring empty ControllerIdxSigs group %s",
                          ctr.qb64)
 
