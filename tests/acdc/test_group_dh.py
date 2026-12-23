@@ -85,7 +85,7 @@ def groups(enabled=True, size=2, lead=0, count=1, approve=True):
         for side in allmembers:
             side.dh = Dhke(side.hab, side.exc)
             side.kvy.qvy = side.dh
-            side.hby.rtr.addRoute(Dhke.Route, side.dh)
+            side.hby.rtr.addRoute(Dhke.Route, side.dh, attachments=True)
         issuers, issuees = parties
         registrar = Registrar(issuers[lead].rgy)
         registries = [registrar.makeRegistry(f'fresh-{n}', issuers[lead].hab.pre) for n in range(count)]

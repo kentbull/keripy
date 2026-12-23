@@ -39,7 +39,7 @@ def parties(enabled=True, count=1, opener="grant", approve_issuee=True, approve_
             cf.put({"kram": {"enabled": enabled, "denials": [],
                     "caches": {"~": [1000, 5000, 60000, 300000, 5000, 60000, 300000]}}})
             dh = Dhke(hab, exc)
-            hby.rtr.addRoute(Dhke.Route, dh)
+            hby.rtr.addRoute(Dhke.Route, dh, attachments=True)
             kvy = Kevery(db=hby.db, rvy=hby.rvy, exc=exc, qvy=dh,
                          kramer=Kramer(db=hby.db, cf=cf))
             psr = Parser(version=V2, kvy=kvy, exc=exc, rvy=hby.rvy, rgy=rgy)
@@ -314,6 +314,68 @@ def test_query_signed_with_the_last_establishment_form_is_refused():
             issuee.dh.processQuery(qry, lsgs=[(issuer.hab.kever.prefixer, sigers)])
         receive(issuee, issuer.hab.endorse(qry, last=True, gvrsn=V2))
         assert not issuee.dh.cues and roots(issuee, setup) == [None]
+
+
+def test_message_with_a_foreign_signature_is_refused():
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+
+        def bothSign(message):
+            groups = [(hab.kever.prefixer, Number(sn=hab.kever.lastEst.s),
+                       Diger(qb64=hab.kever.lastEst.d), hab.sign(message.raw))
+                      for hab in (issuer.hab, issuee.hab)]
+            return messagize(message, tsgs=groups, gvrsn=V2)
+
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, bothSign(SerderKERI(raw=stream)))
+        assert not issuee.dh.cues
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()["msg"]
+        receive(issuer, bothSign(SerderKERI(raw=response)))
+        assert roots(issuer, setup) == [None]
+        receive(issuer, response)
+        assert roots(issuer, setup) != [None]
+
+
+def test_message_with_attached_evidence_is_refused():
+    """DH messages carry keys and signatures only; evidence belongs to unblind."""
+    with parties() as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        proof = Blinder.blind(acdc=setup.nodes[0].said, state="issued")
+
+        def withProof(side, message):
+            est = side.hab.kever.lastEst
+            group = (side.hab.kever.prefixer, Number(sn=est.s), Diger(qb64=est.d),
+                     side.hab.sign(message.raw))
+            return messagize(message, tsgs=[group], bonds=[proof.data], gvrsn=V2)
+
+        stream = issuer.dh.start(setup.grant.said)
+        receive(issuee, withProof(issuer, SerderKERI(raw=stream)))
+        assert not issuee.dh.cues
+        receive(issuee, stream)
+        response = issuee.dh.cues.popleft()["msg"]
+        receive(issuer, withProof(issuee, SerderKERI(raw=response)))
+        assert roots(issuer, setup) == [None]
+        receive(issuer, response)
+        assert roots(issuer, setup) != [None]
+
+
+def test_each_registry_and_each_party_needs_its_own_key():
+    with parties(count=2) as setup:
+        issuer, issuee = setup.issuer, setup.issuee
+        stream = issuer.dh.start(setup.grant.said)
+        qry = SerderKERI(raw=stream)
+        first, second = (registry.regk for registry in setup.registries)
+        sad = deepcopy(qry.sad)
+        sad["q"]["pk"][second] = sad["q"]["pk"][first]
+        receive(issuee, resign(issuer, SerderKERI(sad=sad, makify=True)))
+        assert not issuee.dh.cues
+        receive(issuee, stream)
+        rpy = SerderKERI(raw=issuee.dh.cues.popleft()["msg"])
+        sad = deepcopy(rpy.sad)
+        sad["a"]["pk"][second] = qry.sad["q"]["pk"][second]
+        receive(issuer, resign(issuee, SerderKERI(sad=sad, makify=True)))
+        assert roots(issuer, setup) == [None, None]
 
 
 def test_peer_query_and_reply_need_one_complete_delivery():

@@ -546,6 +546,7 @@ class Unblind:
         if attachments is None or any(value for key, value in attachments.items()
                 if key not in ("bsqs", "bsss", "sigers", "local")):
             raise ValidationError("unblind reply carries unsupported attachments")
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
         own = self.group and serder.pre == self.hab.pre
         op, selected, nests = self._preflight(serder, "a", 'sender' if own else 'recipient', own=own)
         if own and (op['proposal'] != serder.raw or not op['requestedByPeer']):

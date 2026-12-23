@@ -88,8 +88,9 @@ class Dhke:
     """DH for explicitly approved pending Grants, with one custodian per party.
 
     The caller injects this instance as Kevery.qvy and registers it at
-    /ipex/dhke on Revery's existing router. ``cues`` carries immutable signed
-    bytes as {kin: 'query'|'reply'|'sign', dest: aid, msg: bytes}; 'sign' asks
+    /ipex/dhke on Revery's existing router with ``attachments=True``.
+    ``cues`` carries immutable signed bytes as
+    {kin: 'query'|'reply'|'sign', dest: aid, msg: bytes}; 'sign' asks
     local members to review a proposal. A group custodian's retention also
     cues {kin: 'replicate', gid: aid, registries: [said]} so the application
     sends each root to every other current member (salting.RegistryRoot).
@@ -180,6 +181,14 @@ class Dhke:
             if waiting[0] == grant and helping.nowUTC() < waiting[1]:
                 self.processQuery(waiting[2], **waiting[3])
         return xid
+
+    @staticmethod
+    def _refuseEvidence(attachments):
+        """Refuse attached events and openings: a DH message carries keys only."""
+        from ..kering import ValidationError
+        ordinary = ("sigers", "lsgs", "tsgs", "cigars", "source", "local")
+        if any(value for key, value in attachments.items() if key not in ordinary):
+            raise ValidationError("DH messages do not accept attached evidence")
 
     def _custody(self, op, *, lead=False):
         """Recheck frozen election evidence and current membership without reelecting."""
@@ -321,6 +330,11 @@ class Dhke:
             raise ValidationError("DH registry scope differs from the selected Grant")
         for public in data["pk"].values():
             decodePublicKey(public)
+        if len(set(data["pk"].values())) != len(data["pk"]):
+            raise ValidationError("each registry requires a distinct DH public key")
+        queried = (op["peer"] if own else op["public"]) if field == "a" else None
+        if any(public == (queried or {}).get(registry) for registry, public in data["pk"].items()):
+            raise ValidationError("DH reply must use the Issuee's public keys")
         if not own and op["peer"] is not None and op["peer"] != data["pk"]:
             raise ValidationError("conflicting DH public keys")
         self._roots(op)
@@ -411,6 +425,8 @@ class Dhke:
         grant = matches[0]
         for public in data["pk"].values():
             decodePublicKey(public)
+        if len(set(data["pk"].values())) != len(data["pk"]):
+            raise ValidationError("each registry requires a distinct DH public key")
         expiry = self.exc.exchangeDeadline(grant)  # pendingGrant checked it is ahead
         previous = self._queries.get(xid)
         if previous is not None:
@@ -427,6 +443,7 @@ class Dhke:
         from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.qry or serder.ked.get("rr") != self.Route:
             raise ValidationError("invalid DH query or return route")
+        self._refuseEvidence(kwa)
         authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
         if self._deferQuery(serder, dict(tsgs=tsgs, cigars=cigars)):
             return
@@ -462,13 +479,16 @@ class Dhke:
                 return  # A repeated query must not propose the same reply again.
         self.cues.append(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
 
-    def processReply(self, *, serder, diger, route, cigars=None, tsgs=None):
+    def processReply(self, *, serder, diger, route, cigars=None, tsgs=None, attachments):
         """Verify the issuee reply through Revery before deriving or retaining."""
         from ..core import messagize
         from ..db import fetchTsgs
         from ..kering import Ilks, ValidationError, Vrsn_2_0
+        from ..peer.exchanging import authenticateAuxiliary
         if serder.ilk != Ilks.rpy or route != self.Route:
             raise ValidationError("invalid DH reply")
+        self._refuseEvidence(attachments)
+        authenticateAuxiliary(self.exc.hby, serder, tsgs=tsgs, cigars=cigars)
         own = self.group and serder.pre == self.hab.pre
         op, peer = self._preflight(serder, "a", 'issuee' if own else 'issuer', own=own)
         if own and (op['proposal'] != serder.raw or op['peer'] is None):
