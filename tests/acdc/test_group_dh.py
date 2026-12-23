@@ -43,7 +43,7 @@ def signed(message, members, *, nests=None):
 
 
 @contextmanager
-def groups(enabled=True, size=2, lead=0, count=1, approve=True):
+def groups(enabled=True, size=2, lead=0, count=1, approve=True, issuerSuite='S0'):
     with ExitStack() as stack:
         parties, allmembers = [], []
         for role in ('issuer', 'issuee'):
@@ -84,7 +84,7 @@ def groups(enabled=True, size=2, lead=0, count=1, approve=True):
                 side.kvy.processEscrows()
                 assert members[0].hab.pre in side.hby.kevers
         for side in allmembers:
-            side.dh = Dhke(side.hab, side.exc)
+            side.dh = Dhke(side.hab, side.exc, issuerSuite=issuerSuite)
             side.kvy.qvy = side.dh
             side.hby.rtr.addRoute(Dhke.Route, side.dh, attachments=True)
         issuers, issuees = parties
@@ -187,8 +187,9 @@ def exchange(setup):
     for side in (left, issuers[setup.lead + 1]):
         receive(side, response)
     assert left.dh.complete(setup.xid) and right.dh.complete(setup.xid)
+    # An issuee finds an S1 issuer only when the update opens.
     matching = root(left, setup).qb64 == root(right, setup).qb64
-    assert matching
+    assert matching is (left.dh.issuerSuite == 'S0')
     for members in (issuers, issuees):
         for index, side in enumerate(members):
             private_count = len(side.dh._operations[setup.xid]['private'])
@@ -262,11 +263,23 @@ def test_group_takes_a_replacement_query_without_a_second_proposal(fakeHelpingCl
         receive(custodian, proposal['msg'])
         receive(custodian, contribution)
         reply = parsed(next(cue for cue in custodian.dh.cues if cue['kin'] == 'reply')['msg']).serder
-        shared = deriveRoot(private, role='issuer', x=h.xid, grant=h.grant.said,
+        shared = deriveRoot(private, suite='S0', role='issuer', x=h.xid, grant=h.grant.said,
             registry=h.registry.regk, issuer=h.issuers[0].hab.pre, issuee=custodian.hab.pre,
             issuer_pk=public, issuee_pk=reply.sad['a']['pk'][h.registry.regk])
         assert root(custodian, h).qb64 == shared.qb64
         assert len(custodian.dh._operations[h.xid]['candidates']) == 2
+
+
+def test_a_group_finds_an_s1_issuer_and_replicates_the_right_root(fakeHelpingClock):
+    with groups(issuerSuite='S1') as h:
+        exchange(h)
+        issuer, issuee = h.issuers[0], h.issuees[0]
+        _, event = h.registrar.issue(h.registry, h.credential, salt=root(issuer, h).qb64)
+        h.anchor(event)
+        issuee.dh.cues.clear()
+        assert issuee.dh.finish(h.xid) is True
+        assert root(issuee, h).qb64 == root(issuer, h).qb64
+        assert [cue['kin'] for cue in issuee.dh.cues] == ['replicate']
 
 
 def test_two_groups_issue_same_grant_then_explicitly_copy_root(fakeHelpingClock):

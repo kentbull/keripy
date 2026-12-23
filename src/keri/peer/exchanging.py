@@ -26,6 +26,11 @@ from ..recording import DhkeRoundRecord
 
 ExchangeMessageTimeWindow = timedelta(seconds=300)
 
+# Blind-share Grants that may wait here for a DH reply: of one sender, and of all
+# senders. AIDs are free, so only a limit bounds what strangers leave in the store.
+MaxWaitingGrantsPerSender = 4
+MaxWaitingGrants = 64
+
 logger = ogler.getLogger()
 
 
@@ -485,6 +490,11 @@ class Exchanger:
 
         # Escrow the exchange when a schema is missing
         except MissingSchemaError as ex:
+            if not self._claimRound(serder, nests):
+                logger.info("Refused Grant said=%s: it can have no DH round here",
+                            serder.said)
+                return False
+
             # Get the missing schema SAID
             schema = ex.args[0]
 
@@ -617,8 +627,8 @@ class Exchanger:
         Two Grants may answer one Apply or Agree and so share the exchange ID
         that names the one DH query and the one reply. The first Grant keeps
         the round, also after the round ended. Returns False when another
-        Grant has the round of a local party, or when no party is local. The
-        caller then stores nothing.
+        Grant has the round of a local party, when no party is local, or when
+        too many Grants wait here already. The caller then stores nothing.
         """
         deadline = self.exchangeDeadline(serder)
         if deadline is None or not self._leavesRegistryToDh(serder, nests):
@@ -631,11 +641,41 @@ class Exchanger:
         owners = {aid: rounds.get(keys=(aid, xid)) for aid in local}
         if any(owner is not None and owner.grant != serder.said for owner in owners.values()):
             return False
+        isNewcomer = any(owner is None for owner in owners.values())
+        isRemote = serder.pre not in self.hby.habs
+        if isNewcomer and isRemote and not self._hasRoom(serder.pre):
+            return False
         for aid, owner in owners.items():
             if owner is None:
                 rounds.put(keys=(aid, xid), val=DhkeRoundRecord(
                     grant=serder.said, due=helping.toIso8601(deadline)))
         return True
+
+    def _hasRoom(self, sender):
+        """Report whether one more blind-share Grant of ``sender`` may wait here."""
+        senders = [grant.pre for grant in self._waitingGrants()]
+        isSenderFull = senders.count(sender) >= MaxWaitingGrantsPerSender
+        isStoreFull = len(senders) >= MaxWaitingGrants
+        return not isSenderFull and not isStoreFull
+
+    def _waitingGrants(self):
+        """Yield each stored Grant to a local recipient that has not replied in its DH round.
+
+        A Grant waits in the escrow of missing proofs, or in that of missing
+        schemas while the schema of its credential is unknown here.
+        """
+        db = self.hby.db
+        for (aid, _), stored in db.dhrd.getTopItemIter():
+            isAnswered = bool(stored.reply or stored.proposal)
+            isEnded = (db.erpy.get(keys=(stored.grant,)) is not None
+                       or helping.nowUTC() >= helping.fromIso8601(stored.due))
+            if isAnswered or isEnded:
+                continue
+            escrowed = [db.epse.get(keys=(stored.grant,)),
+                        *(grant for _, grant in db.emse.getTopItemIter(keys=(stored.grant, "")))]
+            grant = next((grant for grant in escrowed if grant is not None), None)
+            if grant is not None and grant.pre != aid:
+                yield grant
 
     def exchangeDeadline(self, serder):
         """Return the original authenticated v2 Grant deadline, without writes.

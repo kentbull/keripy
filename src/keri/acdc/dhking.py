@@ -1,8 +1,11 @@
-"""Derivation for the local IPEX DHKE profile.
+"""Derivation and the live operation of the local IPEX DHKE profile.
 
-This is not a standardized KERI key derivation. The caller must authenticate
-the live Grant, participants and fresh registry scope before using these
-primitives. Ephemeral private keys belong to that live operation, not Keeper.
+A registry root comes from one X25519 agreement under a salt suite. ``S0`` is
+what upstream KERIpy's ``/ipex/dhke`` example derives. ``S1`` is the HKDF profile
+of this fork and keri-ts. Neither is a KERI standard, and no message names one:
+an issuer derives under the suite it is set to, and an issuee tries each until
+the issuer's anchored update opens. The caller must authenticate the live Grant,
+participants and fresh registry scope before using these primitives.
 """
 
 import hashlib
@@ -19,16 +22,30 @@ from ..core.kraming import fetchCacheType
 from ..help import helping, ogler
 from ..kering import AuthError, Ilks, KeriError, Kinds, ValidationError, Vrsn_2_0
 from ..recording import HeldQueryRecord
+from .agreeing import canonical, peerKey
 
 logger = ogler.getLogger()
 
 
+# The suites an issuee tries, in this order.
+TriedSuites = ("S0", "S1")
+# The suite an issuer derives under when its host names none.
+DefaultIssuerSuite = "S0"
+# The codes of a peer's public key that each suite takes. S1 takes X25519 keys
+# only, because the key's text is an input of its derivation.
+KeyCodes = dict(S0=(MtrDex.X25519, MtrDex.Ed25519, MtrDex.Ed25519N),
+                S1=(MtrDex.X25519,))
+
+# The label of S1, also an input of its derivation.
 Domain = b"KERI/ipex/dhke/X25519-HKDF-SHA256-Salt128/v1"
 
 # Seconds from sending a query to its first copy; each later gap is twice the last.
 FirstResendGap = 1
 # Longest gap in seconds between two copies. A default, still under review.
 MaxResendGap = 3600
+# Seconds until a peer's key events are asked for again; each later wait is twice the last.
+FirstAskGap = 8
+MaxAskGap = 60
 # Different queries that may replace the first one of a transaction.
 MaxQueryReplacements = 3
 # Queries by unseen sender keys held for one round. The first ones stay, because
@@ -38,25 +55,9 @@ MaxUnreadQueries = 4
 MaxUnreadQuerySize = 65536
 
 
-def _canonical(qb64, klas):
-    """Parse exactly one canonical qualified primitive, without trailing data."""
-    if not isinstance(qb64, str) or not qb64:
-        raise ValueError("expected a canonical CESR string")
-    try:
-        material = klas(qb64=qb64)
-    except Exception:
-        raise ValueError("invalid CESR material") from None
-    if material.qb64 != qb64:
-        raise ValueError("noncanonical or trailing CESR material")
-    return material
-
-
-def decodePublicKey(qb64):
-    """Decode one CESR C X25519 public key; contributory checks occur in DH."""
-    material = _canonical(qb64, Matter)
-    if material.code != MtrDex.X25519 or len(material.raw) != 32:
-        raise ValueError("expected a CESR X25519 public key")
-    return material.raw
+def takesKeys(suite, publics):
+    """Report whether a salt suite derives from every public key in ``publics``."""
+    return all(peerKey(public).code in KeyCodes[suite] for public in publics)
 
 
 def generateKeyPair():
@@ -66,41 +67,54 @@ def generateKeyPair():
     return private, Matter(raw=public, code=MtrDex.X25519).qb64
 
 
-def deriveRoot(private, *, role, x, grant, registry, issuer, issuee,
+def deriveRoot(private, *, suite, role, x, grant, registry, issuer, issuee,
                issuer_pk, issuee_pk):
-    """Derive a Salt128 bound to the exact Grant, registry, parties and keys.
+    """Derive the Salt128 that both parties share for one registry.
 
-    ``role`` is the local party, either ``issuer`` or ``issuee``. The advertised
-    key for that role must match the supplied 32-byte ephemeral private key.
-    XIP identity ``x`` may differ from ``grant`` for Apply/Offer-first flows.
-    Returns a Salter. Malformed input, mismatched local keys and noncontributory
-    peer keys raise ValueError; no signing-key conversion or key storage occurs.
+    ``suite`` is ``S0`` or ``S1``. ``role`` is the local party, either ``issuer``
+    or ``issuee``. The advertised key for that role must be the X25519 key of the
+    supplied 32-byte ephemeral private key. S1 binds the salt to the exact Grant,
+    registry, parties and keys; S0 does not, so a key pair must be fresh for each
+    registry of each round. XIP identity ``x`` may differ from ``grant`` for
+    Apply/Offer-first flows. Returns a Salter. Malformed input, mismatched local
+    keys and peer keys that the suite does not take raise ValueError.
     """
+    if suite not in KeyCodes:
+        raise ValueError("salt suite must be S0 or S1")
     if role not in ("issuer", "issuee"):
         raise ValueError("role must be issuer or issuee")
     if not isinstance(private, (bytes, bytearray, memoryview)) or len(private) != 32:
         raise ValueError("expected a 32-byte ephemeral private key")
     private = bytes(private)
     for value in (x, grant, registry):
-        _canonical(value, Saider)
+        canonical(value, Saider)
     for value in (issuer, issuee):
-        _canonical(value, Prefixer)
-    issuerKey, issueeKey = decodePublicKey(issuer_pk), decodePublicKey(issuee_pk)
+        canonical(value, Prefixer)
+    issuerKey, issueeKey = peerKey(issuer_pk), peerKey(issuee_pk)
     own, peer = (issuerKey, issueeKey) if role == "issuer" else (issueeKey, issuerKey)
-    if pysodium.crypto_scalarmult_curve25519_base(private) != own:
+    isOwn = own.code == MtrDex.X25519 and own.raw == pysodium.crypto_scalarmult_curve25519_base(private)
+    if not isOwn:
         raise ValueError("local ephemeral private and public keys do not match")
-    try:
-        shared = pysodium.crypto_scalarmult_curve25519(private, peer)
-    except Exception:
-        raise ValueError("noncontributory X25519 public key") from None
-    if shared == bytes(32):
-        raise ValueError("noncontributory X25519 public key")
-    parts = [Domain, *(value.encode("ascii") for value in
-                       (x, grant, registry, issuer, issuee, issuer_pk, issuee_pk))]
-    info = b"".join(struct.pack(">I", len(part)) + part for part in parts)
-    raw = HKDF(algorithm=hashes.SHA256(), length=16,
-               salt=hashlib.sha256(Domain).digest(), info=info).derive(shared)
+    if peer.code not in KeyCodes[suite]:
+        raise ValueError(f"salt suite {suite} takes no public key of code {peer.code}")
+    if suite == "S0":
+        raw = pysodium.crypto_box_beforenm(peer.raw, private)[:16]
+    else:
+        raw = _saltS1(private, peer.raw, (x, grant, registry, issuer, issuee, issuer_pk, issuee_pk))
     return Salter(raw=raw, code=MtrDex.Salt_128)
+
+
+def _saltS1(private, peer, transcript):
+    """Return the 16 bytes that S1 derives with HKDF-SHA256 from one agreement.
+
+    Its info is the label and then each transcript field, every part behind its
+    4-byte length.
+    """
+    shared = pysodium.crypto_scalarmult_curve25519(private, peer)
+    parts = [Domain, *(value.encode("ascii") for value in transcript)]
+    info = b"".join(struct.pack(">I", len(part)) + part for part in parts)
+    return HKDF(algorithm=hashes.SHA256(), length=16,
+                salt=hashlib.sha256(Domain).digest(), info=info).derive(shared)
 
 
 class Dhke:
@@ -121,9 +135,10 @@ class Dhke:
     A new instance authorizes nothing until ``approve`` is called again. Three
     things outlive the process: a peer's query that waits for our consent
     (``Baser.dhqs``), which Grant has the round of an exchange together with the
-    one reply this side made (``Baser.dhrd``), and an individual issuee's private
-    keys, encrypted in the Keeper. Such an issuee goes on after a restart with
-    the same reply. Every other unfinished operation is process-local.
+    one query or reply this side made (``Baser.dhrd``), and an individual's
+    private keys, encrypted in the Keeper. An individual goes on after a restart
+    with the same message, and signs its body again if it rotated meanwhile.
+    Every other unfinished operation is process-local.
 
     A local group explicitly names its already elected coordinator event and
     custodian. Only that member generates/derives keys; other members contribute
@@ -131,15 +146,21 @@ class Dhke:
     return through the same Parser/KRAM/Revery threshold owners before a query
     becomes outstanding or a reply permits Keeper retention. No signature pool
     or recovery state belongs to this operation.
+
+    ``issuerSuite`` names the salt suite under which ``hab`` derives as an
+    issuer. As an issuee it derives under every suite, and ``finish`` keeps the
+    roots that open the issuer's update.
     """
     Route = "/ipex/dhke"
 
-    def __init__(self, hab, exc):
+    def __init__(self, hab, exc, *, issuerSuite=DefaultIssuerSuite):
         from ..app.habbing import GroupHab, Hab
         if (not isinstance(hab, (Hab, GroupHab)) or hab.db is not exc.hby.db
                 or isinstance(hab, GroupHab) and not isinstance(hab.mhab, Hab)):
             raise ValueError("DH requires a local signing habitat and its Exchanger")
-        self.hab, self.exc = hab, exc
+        if issuerSuite not in KeyCodes:
+            raise ValueError("the issuer's salt suite must be S0 or S1")
+        self.hab, self.exc, self.issuerSuite = hab, exc, issuerSuite
         self.group = isinstance(hab, GroupHab)
         self.cues = deque()
         self._operations = {}
@@ -179,12 +200,17 @@ class Dhke:
         op = dict(grant=grant, raw=message.raw, bodies=bodies, x=xid, issuer=issuer, issuee=issuee,
                   registries=None, private={}, public={}, peer=None,
                   query=None, reply=None, proposal=None, contribution=None,
-                  # Our outstanding query: the event whose keys signed it, and its next copy.
-                  signedAt=None, resendAt=None, resendGap=None,
-                  # The peer's accepted queries, oldest first, and the roots of each.
+                  # The event whose keys signed our query or reply.
+                  signedAt=None,
+                  # When the next copy of our outstanding query is due.
+                  resendAt=None, resendGap=None,
+                  # The peer's accepted queries, oldest first, and for each its
+                  # candidate roots by suite. The issuer has one such entry.
                   queries=[], replacements=0, candidates=[],
-                  # Whether we asked for the key events that an unread held query needs.
-                  fetching=False,
+                  # The candidate that the Keeper holds.
+                  retained=None,
+                  # When we may ask for the peer's key events again, and the wait after that.
+                  askAt=None, askGap=FirstAskGap,
                   coordinator=None, custodian=None, election=None,
                   completed=False, abandoned=False)
         if self.group:
@@ -206,6 +232,8 @@ class Dhke:
         op["registries"] = context[1]
         if stored.reply:
             self._resume(op, stored)
+        elif stored.query:
+            self._resumeQuery(op, stored)
         else:
             lostKeys = stored.proposal and self._custody(op)
             if lostKeys:
@@ -213,7 +241,7 @@ class Dhke:
             self._roots(op)
         self._operations[xid] = op
         if op["reply"] is not None:
-            self._cueOnce(dict(kin="reply", dest=issuer, msg=op["reply"]))
+            self._cueReply(op)
         for keys, record in self._held(xid):
             if not record.unread:
                 op["replacements"] += record.replacements
@@ -226,6 +254,33 @@ class Dhke:
     def _round(self, xid):
         """Return this side's stored round of an exchange, or None."""
         return self.hab.db.dhrd.get(keys=(self.hab.pre, xid))
+
+    def _saveQuery(self, op):
+        """Store an individual issuer's query and private keys before the query is sent."""
+        self.hab.mgr.pinDhKeys(self.hab.pre, op["x"], op["private"])
+        stored = self._round(op["x"])
+        stored.query = op["query"].decode()
+        self.hab.db.dhrd.pin(keys=(self.hab.pre, op["x"]), val=stored)
+
+    def _resumeQuery(self, op, stored):
+        """Take up the round of an individual issuer that already asked.
+
+        ``start`` then returns the stored query, and ``resend`` signs it again
+        if we rotated meanwhile.
+        """
+        self._roots(op)
+        op["private"] = self._storedKeys(op)
+        op["query"] = stored.query.encode()
+        op["signedAt"] = self._signedAt(stored.query)
+        op["public"] = dict(SerderKERI(raw=op["query"]).ked["q"]["pk"])
+        self._scheduleResend(op, FirstResendGap)
+
+    def _storedKeys(self, op):
+        """Return the private keys of a round that an earlier process began."""
+        private = self.hab.mgr.getDhKeys(self.hab.pre, op["x"])
+        if set(private) != set(op["registries"]):
+            raise ValidationError("the DH round of this Grant is over")
+        return private
 
     def _saveRound(self, op):
         """Store an individual issuee's reply with all it needs to go on after a restart.
@@ -246,11 +301,9 @@ class Dhke:
         The stored reply and private keys give the same roots again, so nothing
         new is made here.
         """
-        private = self.hab.mgr.getDhKeys(self.hab.pre, op["x"])
-        if set(private) != set(op["registries"]):
-            raise ValidationError("the DH round of this Grant is over")
-        op["private"] = private
+        op["private"] = self._storedKeys(op)
         op["reply"] = stored.reply.encode()
+        op["signedAt"] = self._signedAt(stored.reply)
         op["public"] = dict(SerderKERI(raw=op["reply"]).ked["a"]["pk"])
         op["replacements"] = stored.replacements
         for stream in stored.queries:
@@ -259,7 +312,7 @@ class Dhke:
             op["candidates"].append(self._derive(op, op["peer"], "issuee"))
             op["queries"].append(query)
         op["completed"] = True
-        self._retain(op)
+        self._retain(op, self._likeliest(op))
 
     def _fixProposal(self, op, said):
         """Let a group member sign one reply body per round, also after a restart."""
@@ -385,6 +438,7 @@ class Dhke:
                 op['proposal'], op['contribution'] = message.raw, signed
             else:
                 op['query'], op['signedAt'] = signed, self.hab.kever.lastEst.d
+                self._saveQuery(op)
                 self._scheduleResend(op, FirstResendGap)
         return op["query"] or op['contribution']
 
@@ -417,28 +471,45 @@ class Dhke:
         for op in self._operations.values():
             if op["resendAt"] is None:
                 continue
-            rotated = not self.group and op["signedAt"] != self.hab.kever.lastEst.d
+            rotated = self._rotatedSince(op)
             due = rotated or helping.nowUTC() >= op["resendAt"]
             if not due or not self._awaitsReply(op):
                 continue
             if rotated:
-                self._resign(op)
+                op["query"] = self._resign(op, op["query"], op["issuee"])
+                self._saveQuery(op)
                 self._scheduleResend(op, FirstResendGap)
             else:
                 self._scheduleResend(op, min(2 * op["resendGap"], MaxResendGap))
             self._cueOnce(dict(kin="query", dest=op["issuee"], msg=op["query"]))
 
-    def _resign(self, op):
-        """Sign the same query body, with the same date, under our rotated keys.
+    def _signedAt(self, stream):
+        """Return the SAID of the establishment event whose keys signed our stored message."""
+        _, attachments = self._parse(stream)
+        ((_, _, diger, _),) = attachments["tsgs"]
+        return diger.qb64
+
+    def _rotatedSince(self, op):
+        """Report whether an individual rotated since it signed its message of this round."""
+        return not self.group and op["signedAt"] != self.hab.kever.lastEst.d
+
+    def _resign(self, op, signed, dest):
+        """Sign the same body, with the same date, under our rotated keys.
 
         The peer refuses signatures by superseded keys. It must see the rotation
         before the new signatures, so our KEL is cued first.
         """
-        message = SerderKERI(raw=op["query"])
-        op["query"] = bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
+        message = SerderKERI(raw=signed)
         op["signedAt"] = self.hab.kever.lastEst.d
-        self.cues.append(dict(kin="kel", dest=op["issuee"],
-                              msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
+        self._cueOnce(dict(kin="kel", dest=dest, msg=bytes(self.hab.replay(gvrsn=Vrsn_2_0))))
+        return bytes(self.hab.endorse(message, gvrsn=Vrsn_2_0))
+
+    def _cueReply(self, op):
+        """Cue our one reply for the issuer, signed again first if we rotated since."""
+        if self._rotatedSince(op):
+            op["reply"] = self._resign(op, op["reply"], op["issuer"])
+            self._saveRound(op)
+        self._cueOnce(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
 
     def resendDo(self, tymth=None, tock=0.0, **kwa):
         """Doifiable generator that runs ``resend`` and ``readHeld`` on every pass."""
@@ -455,6 +526,8 @@ class Dhke:
         A person can consent to a Grant days after it was sent. So the clock of
         a DH query or reply is the life of the live Grant it names, not KRAM's
         short window: from the Grant's own date up to its exchange deadline.
+        The sender's clock may be behind the one that dated the Grant, so a date
+        may precede the Grant's by KRAM's drift ``d`` for the message.
         Returns None when the message names no live Grant from the right party.
         KRAM's window applies then, and processing refuses the message.
         """
@@ -473,7 +546,9 @@ class Dhke:
             grant = None
         if grant is None:
             return None
-        return helping.fromIso8601(grant.stamp), self.exc.exchangeDeadline(grant)
+        policy = fetchCacheType(self.hab.db, serder.ilk, serder.route)
+        opened = helping.fromIso8601(grant.stamp) - timedelta(milliseconds=policy.d)
+        return opened, self.exc.exchangeDeadline(grant)
 
     @staticmethod
     def _wellFormed(data):
@@ -493,11 +568,14 @@ class Dhke:
 
     @staticmethod
     def _checkKeys(publics):
-        """Require one valid and distinct DH public key for each registry."""
-        for public in publics.values():
-            decodePublicKey(public)
-        if len(set(publics.values())) != len(publics):
+        """Require one usable and distinct DH public key for each registry.
+
+        Returns the raw X25519 keys, because one key has a spelling in each code.
+        """
+        keys = {peerKey(public).raw for public in publics.values()}
+        if len(keys) != len(publics):
             raise ValidationError("each registry requires a distinct DH public key")
+        return keys
 
     def _preflight(self, serder, field, role, *, own=False):
         data = serder.ked.get(field)
@@ -513,10 +591,13 @@ class Dhke:
             raise ValidationError("wrong DH sender or local recipient")
         if set(data["pk"]) != set(op["registries"]):
             raise ValidationError("DH registry scope differs from the selected Grant")
-        self._checkKeys(data["pk"])
+        keys = self._checkKeys(data["pk"])
         opposite = (op["peer"] if own else op["public"]) or {}
-        if any(public == opposite.get(registry) for registry, public in data["pk"].items()):
+        if keys & self._checkKeys(opposite):
             raise ValidationError("each DH party must use its own public keys")
+        isPeerReply = role == "issuer" and not own
+        if isPeerReply and not takesKeys(self.issuerSuite, data["pk"].values()):
+            raise ValidationError(f"salt suite {self.issuerSuite} takes no such DH public key")
         # The first accepted reply fixes the issuer's round. processQuery decides
         # separately about a query that differs from the accepted one.
         fixed = field == "a" and not own and op["peer"] is not None
@@ -568,30 +649,45 @@ class Dhke:
         return signed
 
     def _derive(self, op, peer, role):
-        """Compute every root before any Keeper write, including low-order checks."""
+        """Compute every root before any Keeper write.
+
+        Returns {suite: {registry: root}}: for an issuer its one suite, and for
+        an issuee every suite that takes the issuer's keys.
+        """
         self._custody(op, lead=True)
-        return {registry: deriveRoot(
-            op["private"][registry], role=role, x=op["x"], grant=op["grant"],
+        suites = (self.issuerSuite,) if role == "issuer" else TriedSuites
+        return {suite: {registry: deriveRoot(
+            op["private"][registry], suite=suite, role=role, x=op["x"], grant=op["grant"],
             registry=registry, issuer=op["issuer"], issuee=op["issuee"],
             issuer_pk=op["public"][registry] if role == "issuer" else peer[registry],
             issuee_pk=peer[registry] if role == "issuer" else op["public"][registry])
             for registry in op["registries"]}
+            for suite in suites if takesKeys(suite, peer.values())}
 
-    def _retain(self, op):
-        """Write the newest candidate roots to the Keeper.
+    @staticmethod
+    def _likeliest(op):
+        """Return the roots to keep until the issuer's BUP shows its query and suite.
+
+        That is the newest query under the first suite, which is an issuer's default.
+        """
+        roots, *_ = op["candidates"][-1].values()
+        return roots
+
+    def _retain(self, op, roots):
+        """Write one candidate's roots to the Keeper.
 
         An issuee may replace its own earlier candidate, because only the
-        issuer's BUP shows which query's roots are in use (see ``finish``). It
-        keeps its private keys until then, for a query that replaces this one.
+        issuer's BUP shows which roots are in use (see ``finish``). It keeps its
+        private keys until then, for a query that replaces this one.
         """
         manager = self.hab.mgr
         keep = manager.pinRegistryRoot if op["completed"] else manager.putRegistryRoot
-        roots = op["candidates"][-1]
         for registry, root in roots.items():
             keep(self.hab.pre, registry, root)
-        op["completed"] = True
+        op["completed"], op["retained"] = True, roots
         if self.hab.pre == op["issuer"]:
             op["private"].clear()
+            self.hab.mgr.remDhKeys(self.hab.pre, op["x"])
         if self.group:
             # Every current member must hold every root; the custodian replicates.
             self._cueOnce(dict(kin='replicate', gid=self.hab.pre, registries=list(roots)))
@@ -653,32 +749,52 @@ class Dhke:
         return parsed.serder, dict(tsgs=parsed.tsgs, cigars=parsed.cigars)
 
     def holdUnread(self, serder, kwa):
-        """Hold a query signed by sender keys we have not seen, and ask nobody.
+        """Deal with a DH message signed by sender keys we have not seen.
 
-        KRAM would ask for the sender's next key event. Before our consent
-        nothing may leave this wallet because of a Grant, so the query waits
-        unread. ``readHeld`` authenticates it after consent. Returns True when
-        the message was dealt with here.
+        KRAM would ask for the sender's next key event at each such message, and
+        anybody can forge one. Before our consent nothing may leave this wallet
+        because of a Grant, and after it one request for the round is enough.
+
+        A query waits unread until ``readHeld`` authenticates it, unless the
+        round answered one already. Every other message is dropped, because its
+        sender sends it again. Returns True when the message was dealt with here.
         """
-        data = serder.ked.get("q")
-        if serder.ilk != Ilks.qry or not self._wellFormed(data) or data["x"] in self._operations:
+        querying = serder.ilk == Ilks.qry
+        data = serder.ked.get("q" if querying else "a")
+        if not self._wellFormed(data):
+            return False
+        op = self._operations.get(data["x"])
+        if op is None and not querying:
             return False
         kever = self.hab.db.kevers.get(serder.pre)
         if kever is None or not Kramer.signedOnlyByUnseenKeys(serder.pre, kever, kwa):
             return False
+        answered = op is not None and bool(op["queries"])
+        if querying and not answered:
+            return self._holdUnproven(serder, kwa)
+        waiting = querying or not op["completed"]
+        if waiting and self.window(serder) is not None:
+            self._askForEvents(op, serder.pre)
+        return True
+
+    def _holdUnproven(self, serder, kwa):
+        """Hold a query that nothing proves yet; return whether it belongs to a round here."""
         self._dropEnded()
+        data = serder.ked["q"]
         if self._pendingGrantFor(serder.pre, data) is None or not serder.verify():
             # A query out of the scope of a round we know is dropped, also without a request.
             return self._round(data["x"]) is not None
         self._checkKeys(data["pk"])
         self._hold(serder, dict(tsgs=kwa.get("tsgs"), cigars=kwa.get("cigars")), unread=True)
+        if data["x"] in self._operations:
+            self.readHeld()
         return True
 
     def readHeld(self):
         """Authenticate the unread held queries of each Grant that has our consent.
 
-        The first call for a round cues a request for the sender's key events
-        that we lack. Later calls wait for them. Run this like ``resend``.
+        While the sender's key events are missing, a request for them is cued,
+        and again at a growing interval. Run this like ``resend``.
         """
         for op in list(self._operations.values()):
             if self.hab.pre != op["issuee"] or op["abandoned"]:
@@ -690,9 +806,8 @@ class Dhke:
                 kever = self.hab.db.kevers[serder.pre]
                 if not Kramer.signedOnlyByUnseenKeys(serder.pre, kever, dict(attachments, sigers=[])):
                     self._answerHeld(keys, record)
-                elif not op["fetching"]:
-                    op["fetching"] = True
-                    self._cueMissingEvents(serder.pre, kever.sn + 1)
+                else:
+                    self._askForEvents(op, serder.pre)
 
     def _answerHeld(self, keys, record):
         """Process one held query after consent. An unusable one is dropped."""
@@ -721,8 +836,21 @@ class Dhke:
             raise ValidationError("held DH query is dated outside its Grant's life")
         return dict(tsgs=groups, cigars=attachments["cigars"])
 
-    def _cueMissingEvents(self, sender, fn):
-        """Cue a ``logs`` query to a peer for its own key events from ``fn`` on."""
+    def _askForEvents(self, op, sender):
+        """Cue a ``logs`` query to a peer for its own key events that we lack.
+
+        A round has one such request at a time, however many messages name
+        unseen keys: any of them can be forged. The answer is every event after
+        our last one, so it does not matter which event a message names.
+        """
+        now = helping.nowUTC()
+        isQueued = any(cue["kin"] == "logs" and cue["dest"] == sender for cue in self.cues)
+        isAsked = op["askAt"] is not None and now < op["askAt"]
+        if isQueued or isAsked:
+            return
+        op["askAt"] = now + timedelta(seconds=op["askGap"])
+        op["askGap"] = min(2 * op["askGap"], MaxAskGap)
+        fn = self.hab.db.kevers[sender].sn + 1
         msg = self.hab.query(pre=sender, src=sender, route="logs", query=dict(fn=f"{fn:x}"),
                              pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0, kind=Kinds.json)
         self.cues.append(dict(kin="logs", dest=sender, msg=bytes(msg)))
@@ -794,12 +922,12 @@ class Dhke:
                 op['proposal'], op['contribution'] = message.raw, signed
                 self.cues.append(dict(kin='sign', dest=self.hab.pre, msg=signed))
                 return
-            op["reply"] = signed
+            op["reply"], op["signedAt"] = signed, self.hab.kever.lastEst.d
             self._saveRound(op)
-            self._retain(op)
+            self._retain(op, self._likeliest(op))
         # Every copy of the query gets the one stored reply: the issuer may lack it.
         # Copies that arrive before it is sent share it.
-        self._cueOnce(dict(kin="reply", dest=op["issuer"], msg=op["reply"]))
+        self._cueReply(op)
 
     def _acceptQuery(self, op, serder, peer):
         """Take the peer's first query, or one that replaces the accepted query.
@@ -823,7 +951,7 @@ class Dhke:
         if op["completed"]:
             if not self.group:
                 self._saveRound(op)
-            self._retain(op)
+            self._retain(op, self._likeliest(op))
 
     def processReply(self, *, serder, diger, route, cigars=None, tsgs=None, attachments):
         """Verify the issuee reply through Revery before deriving or retaining."""
@@ -845,7 +973,7 @@ class Dhke:
             return
         if own:
             if self._custody(op) and not op['completed']:
-                self._retain(op)
+                self._retain(op, self._likeliest(op))
             if op['reply'] is None:
                 groups = [group for group in fetchTsgs(db=self.hab.db.tsgs, diger=diger)
                           if group[0].qb64 == self.hab.pre]
@@ -854,7 +982,7 @@ class Dhke:
                 self._cueOnce(dict(kin='reply', dest=op['issuer'], msg=op['reply']))
         elif self._custody(op) and not op["completed"]:
             op["candidates"].append(self._derive(op, peer, "issuer"))
-            self._retain(op)
+            self._retain(op, self._likeliest(op))
             op["peer"] = dict(peer)
 
     @staticmethod
@@ -873,11 +1001,24 @@ class Dhke:
             openings.append((nest, opening))
         return openings
 
+    def _openingCandidate(self, op, disclosed):
+        """Return the candidate roots that open every head, with the openings.
+
+        The newest query is the likeliest one that the issuer used.
+        """
+        for candidate in reversed(op["candidates"]):
+            for roots in candidate.values():
+                openings = self._openings(disclosed, roots)
+                if openings is not None:
+                    return roots, openings
+        raise ValidationError("current registry head does not open this credential as issued")
+
     def finish(self, xid):
         """Complete this issuance's pending Grant from current issued openings.
 
-        The openings also show which accepted query the issuer used. Its roots
-        become the retained ones; other candidates and our private keys go.
+        The openings also show which accepted query the issuer used, and under
+        which salt suite it derived. Those roots become the retained ones; other
+        candidates and our private keys go.
 
         This is local evidence retry, not another KRAM acceptance. Only the
         current authenticated BUP may open the exact credential as 'issued'; a
@@ -910,16 +1051,9 @@ class Dhke:
         if {nest.serder.sad["rd"] for nest, _ in disclosed} != set(op["registries"]):
             raise ValidationError("approved registry scope is absent from the pending disclosure")
 
-        # The newest query is the likeliest one that the issuer used.
-        for roots in reversed(op["candidates"]):
-            openings = self._openings(disclosed, roots)
-            if openings is not None:
-                break
-        else:
-            raise ValidationError("current registry head does not open this credential as issued")
-        if roots is not op["candidates"][-1]:
-            op["candidates"].append(roots)
-            self._retain(op)
+        roots, openings = self._openingCandidate(op, disclosed)
+        if roots is not op["retained"]:
+            self._retain(op, roots)
         # No evidence is changed until every selected opening has verified.
         for nest, opening in openings:
             nest.bsqs.append(opening.data)
@@ -967,12 +1101,11 @@ class Dhke:
     def abandon(self, xid):
         """Drop private keys and refuse further use of this operation.
 
-        A round in which this side already replied is then over for good.
+        A round in which this side already asked or replied is then over for good.
         """
         op = self._operations[xid]
-        if self.hab.pre == op["issuee"]:
-            self._releaseHeld(xid)
-            self.hab.mgr.remDhKeys(self.hab.pre, xid)
+        self._releaseHeld(xid)
+        self.hab.mgr.remDhKeys(self.hab.pre, xid)
         op["private"].clear()
         op["candidates"].clear()
         op["abandoned"] = True
