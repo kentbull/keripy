@@ -8,6 +8,7 @@ from hio.base import tyming
 from keri import Kinds, Vrsn_1_0, Vrsn_2_0
 from keri.app.grouping import multisigRpyExn
 from keri.cli.commands.ends.add import RoleDoer
+from keri.cli.commands.location.add import LocationDoer
 from keri.core import Parser, reply
 from keri.kering import ConfigurationError
 from keri.peer.exchanging import loadParsedNestedSubstreams
@@ -291,3 +292,61 @@ def test_join_refuses_unsupported_reply_route_by_name(capsys):
         with restart_join(hbys[1], rgys[1], auto=True) as joined:
             assert drive(joined, joined.rpy(attrs)) == (False, [])
             assert 'Unsupported reply route /introduce' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('command', ['ends', 'location'])
+@pytest.mark.parametrize('version', [Vrsn_1_0, Vrsn_2_0], ids=['v1', 'v2'])
+def test_command_proposal_completes_from_join_approval(command, version):
+    """The command wraps its reply in the selected version and finishes on the joiner's copy."""
+    with participant_stores(temp=False, base=f'rpy-{uuid4().hex}',
+                            version=version) as (hbys, groups, rgys):
+        gid, eid = groups[0].pre, groups[2].mhab.pre
+        url = 'http://127.0.0.1:5642/group'
+        options = dict(name=hbys[0].name, base=hbys[0].base, alias='issuer', bran=None,
+                       version=version)
+        rgys[0].close()
+        hbys[0].close()
+        if command == 'ends':
+            doer = RoleDoer(role='mailbox', eid=eid, **options)
+        else:
+            doer = LocationDoer(url=url, eid=None, **options)
+
+        def recorded(hby):
+            if command == 'ends':
+                end = hby.db.ends.get(keys=(gid, 'mailbox', eid))
+                return end is not None and end.allowed
+            loc = hby.db.locs.get(keys=(gid, 'http'))
+            return loc is not None and loc.url == url
+
+        try:
+            proposal = doer.roleDo(tyming.Tymist().tymen())
+            next(proposal)
+            next(proposal)
+            assert {evt['dest'] for evt in doer.postman.evts} == {groups[1].mhab.pre,
+                                                                  groups[2].mhab.pre}
+            for evt in doer.postman.evts:
+                assert evt['serder'].pvrsn == evt['gvrsn'] == version
+                assert evt.get('stream', False) is (version == Vrsn_2_0)
+            sent = doer.postman.evts[0]
+
+            notifier, _, receiver = processors(hbys[1], rgys[1], version=version)
+            receiver.parse(ims=bytearray(sent['serder'].raw + sent['attachment']))
+            attrs = next(notifier.noter.notes.getTopItemIter())[1].attrs
+            notifier.noter.close()
+            with restart_join(hbys[1], rgys[1], version=version, auto=True) as joined:
+                approved, sends = drive(joined, joined.rpy(attrs))
+                assert approved is True
+                assert recorded(joined.hby)
+
+            next(proposal)
+            assert not recorded(doer.hby)
+            assert not doer.witpub.msgs
+            doer.psr.parse(ims=bytearray(sends[0]['serder'].raw + sends[0]['attachment']))
+            next(proposal)
+            assert recorded(doer.hby)
+            assert doer.witpub.msgs
+        finally:
+            doer.mux.notifier.noter.close()
+            if doer.rgy is not None:
+                doer.rgy.close()
+            doer.hby.close()

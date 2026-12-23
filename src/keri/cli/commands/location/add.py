@@ -13,14 +13,15 @@ from hio.help import ogler
 
 from ...common import Parsery, setupHby, parseVersion
 
-from .... import ConfigurationError, Kinds, Version, Vrsn_1_0
+from .... import ConfigurationError, Kinds, Version, Vrsn_1_0, Vrsn_2_0
 
 from ....app import (GroupHab, Multiplexor, indirecting,
                      forwarding, WitnessPublisher, Notifier,
                      multisigRpyExn)
 from ....app.grouping import loadHandlers
 
-from ....core import Parser
+from ....acdc import Regery, ipexing
+from ....core import Kevery, Kramer, Parser
 from ....peer import Exchanger
 
 
@@ -67,20 +68,45 @@ class LocationDoer(doing.DoDoer):
         self.hab = self.hby.habByName(alias)
         self.witpub = WitnessPublisher(hby=self.hby)
         self.postman = forwarding.Poster(hby=self.hby, version=version, kind=Kinds.json)
+        if self.hab is None:
+            raise ConfigurationError(f"unknown alias={alias}")
+
+        # Only a v2 group proposal needs the owners that authenticate a v2 wrapper.
+        v2Group = version == Vrsn_2_0 and isinstance(self.hab, GroupHab)
+        self.rgy = Regery(hby=self.hby, name=self.hby.name, base=self.hby.base) if v2Group else None
+
         notifier = Notifier(self.hby)
-        mux = Multiplexor(self.hby, notifier=notifier)
+        mux = Multiplexor(self.hby, notifier=notifier, rgy=self.rgy)
+        self.mux = mux
         exc = Exchanger(hby=self.hby, handlers=[])
         loadHandlers(exc, mux)
 
+        mbxKwargs = dict(self.replyKwargs)
+        if self.rgy is not None:
+            # As in group rotation, retained pending Grants keep their own validation.
+            ipexing.loadHandlers(self.hby, exc, notifier, rgy=self.rgy)
+            mbxKwargs.update(rgy=self.rgy, rvy=self.hby.rvy,
+                             kvy=Kevery(db=self.hby.db, rvy=self.hby.rvy, exc=exc,
+                                        lax=True, local=False, direct=False,
+                                        kramer=Kramer(db=self.hby.db, cf=self.hby.cf)))
         mbx = indirecting.MailboxDirector(hby=self.hby, topics=["/receipt", "/multisig", "/replay"], exc=exc,
-                                          **self.replyKwargs)
-
-        if self.hab is None:
-            raise ConfigurationError(f"unknown alias={alias}")
+                                          **mbxKwargs)
+        self.psr = mbx.parser
+        if self.rgy is not None:
+            self.mux.replay = self.psr
 
         self.toRemove = [self.witpub, self.postman, mbx]
 
         super(LocationDoer, self).__init__(doers=self.toRemove + [doing.doify(self.roleDo)])
+
+    def exit(self, deeds=None):
+        """Release the v2 ACDC Regery on full exit, including before child entry."""
+        try:
+            super().exit(deeds=deeds)
+        finally:
+            if deeds is None and self.rgy is not None:
+                self.rgy.close()
+                self.mux.notifier.noter.close()
 
     def roleDo(self, tymth, tock=0.0, **kwa):
         """ Export any end reply messages previous saved for the provided AID
@@ -108,17 +134,32 @@ class LocationDoer(doing.DoDoer):
         parser.parse(ims=bytes(msg), kvy=self.hab.kvy, rvy=self.hab.rvy)
 
         if isinstance(self.hab, GroupHab):
+            v2 = self.rgy is not None
             smids = self.hab.db.signingMembers(pre=self.hab.pre)
             smids.remove(self.hab.mhab.pre)
 
+            exn, atc = multisigRpyExn(ghab=self.hab, rpy=msg,
+                                      version=Vrsn_2_0 if v2 else Vrsn_1_0,
+                                      gvrsn=parser_version, kind=Kinds.json)
+            if v2:
+                self.psr.parse(ims=bytearray(exn.raw + atc), local=True)
+                if not self.psr.exc.complete(exn.said):
+                    raise ConfigurationError('KERI v2 location proposal did not authenticate local consent')
+            else:
+                local = Parser(version=exn.pvrsn).parse(ims=bytearray(exn.raw + atc),
+                                                        framed=True,
+                                                        processive=False)[0]
+                self.mux.exc.logEvent(serder=local.serder, pathed=local.ptds,
+                                      tsgs=local.tsgs, cigars=local.cigars,
+                                      essrs=local.essrs)
+                self.mux.add(local.serder)
+
             for recp in smids:  # this goes to other participants only as a signaling mechanism
-                exn, atc = multisigRpyExn(ghab=self.hab, rpy=msg,
-                                          version=Vrsn_1_0, gvrsn=parser_version, kind=Kinds.json)
                 self.postman.send(src=self.hab.mhab.pre,
                                   dest=recp,
                                   topic="multisig",
                                   serder=exn,
-                                  attachment=atc,
+                                  attachment=atc, stream=v2,
                                   gvrsn=exn.pvrsn)
 
         while not self.hab.loadLocScheme(scheme=up.scheme, eid=eid, gvrsn=self.version):
